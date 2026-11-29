@@ -15,7 +15,7 @@ type ContentRefresh struct {
 // ReasoningUpdate updates the ephemeral active reasoning summary shown below the history log.
 type ReasoningUpdate struct {
 	LLMInfo *llms.LLMInfo
-	Text    string
+	Delta   string
 }
 
 // ReasoningClear clears any active reasoning summary from the viewport.

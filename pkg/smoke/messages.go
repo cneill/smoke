@@ -24,12 +24,12 @@ type AssistantUpdatedStreamMessage struct {
 
 func (a AssistantUpdatedStreamMessage) isSmokeMessage() {}
 
-type AssistantReasoningMessage struct {
+type AssistantReasoningDeltaMessage struct {
 	LLMInfo *llms.LLMInfo
 	Text    string
 }
 
-func (a AssistantReasoningMessage) isSmokeMessage() {}
+func (a AssistantReasoningDeltaMessage) isSmokeMessage() {}
 
 type AssistantTurnEndedMessage struct{}
 

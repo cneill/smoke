@@ -213,7 +213,8 @@ func (m *Model) handleInputMessage(msg input.Message) tea.Cmd {
 
 	case input.UserMessage:
 		llmMessage := llms.SimpleMessage(llms.RoleUser, msg.Content)
-		cmds = append(cmds, updateHistory(llmMessage))
+		// Applied synchronously so it can't land after (and wipe) the first reasoning deltas of the conversation.
+		cmds = append(cmds, m.conversationToHistory(llmMessage))
 		cmds = append(cmds, m.input.SetWaiting(true))
 
 		cmd, err := m.smoke.HandleUserMessage(llmMessage)
@@ -238,15 +239,12 @@ func (m *Model) handleSmokeMessage(msg smoke.Message) tea.Cmd {
 	case smoke.AssistantResponseMessage:
 		cmds = append(cmds, m.handleAssistantResponse(msg))
 	case smoke.AssistantUpdatedStreamMessage:
-		cmds = append(cmds, m.handleAssistantUpdatedStream(msg))
-	case smoke.AssistantReasoningMessage:
-		newHistory, cmd := m.history.Update(history.ReasoningUpdate{
+		cmds = append(cmds, m.conversationToHistory(msg.Message))
+	case smoke.AssistantReasoningDeltaMessage:
+		cmds = append(cmds, m.applyHistory(history.ReasoningUpdate{
 			LLMInfo: msg.LLMInfo,
-			Text:    msg.Text,
-		})
-		m.history = newHistory
-
-		cmds = append(cmds, cmd)
+			Delta:   msg.Text,
+		}))
 	case smoke.ToolCallResponseMessage:
 		cmds = append(cmds, m.handleToolCallResponse(msg))
 	case smoke.UsageUpdateMessage, smoke.ModeMessage:
@@ -255,78 +253,73 @@ func (m *Model) handleSmokeMessage(msg smoke.Message) tea.Cmd {
 
 		cmds = append(cmds, cmd)
 	case smoke.AssistantTurnEndedMessage:
-		newHistory, cmd := m.history.Update(history.ReasoningClear{})
-		m.history = newHistory
-
-		cmds = append(cmds, cmd)
+		cmds = append(cmds, m.applyHistory(history.ReasoningClear{}))
 	}
 
 	return tea.Batch(cmds...)
 }
 
+// Handle messages from the ask manager. These are part of an in-flight tool call, so history updates are applied
+// synchronously to keep them ordered relative to the conversation messages that follow once the ask is resolved.
 func (m *Model) handleAskMessage(msg ask.Message) tea.Cmd {
 	cmds := []tea.Cmd{}
 
 	switch msg := msg.(type) {
 	case ask.RequestMessage:
 		cmds = append(cmds, m.input.SetWaiting(false))
-		cmds = append(cmds, updateHistory(msg))
+		cmds = append(cmds, m.conversationToHistory(msg))
 
 		m.input.BeginAsk()
 	case ask.UserInputMessage:
 		response, err := m.smoke.HandleAskUserInput(msg)
 		if err != nil {
-			cmds = append(cmds, updateHistory(err))
+			cmds = append(cmds, m.conversationToHistory(err))
 			break
 		}
 
 		m.input.ClearAsk()
 		cmds = append(cmds, m.input.SetWaiting(true))
-		cmds = append(cmds, updateHistory(response))
+		cmds = append(cmds, m.conversationToHistory(response))
 	case ask.UserCanceledMessage:
 		if err := m.smoke.CancelAsk(); err != nil {
-			cmds = append(cmds, updateHistory(err))
+			cmds = append(cmds, m.conversationToHistory(err))
 			break
 		}
 
 		m.input.ClearAsk()
 		cmds = append(cmds, m.input.SetWaiting(true))
-		cmds = append(cmds, updateHistory(msg))
+		cmds = append(cmds, m.conversationToHistory(msg))
 	}
 
 	return tea.Batch(cmds...)
 }
 
 func (m *Model) handleAssistantResponse(response smoke.AssistantResponseMessage) tea.Cmd {
-	commands := []tea.Cmd{
+	cmds := []tea.Cmd{
 		m.input.SetWaiting(false),
 	}
 
 	if response.Err != nil {
-		commands = append(commands, updateHistory(response.Err))
+		cmds = append(cmds, m.conversationToHistory(response.Err))
 	} else {
-		commands = append(commands, updateHistory(response.Message))
+		cmds = append(cmds, m.conversationToHistory(response.Message))
 	}
 
-	return tea.Batch(commands...)
-}
-
-func (m *Model) handleAssistantUpdatedStream(response smoke.AssistantUpdatedStreamMessage) tea.Cmd {
-	return updateHistory(response.Message)
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) handleToolCallResponse(response smoke.ToolCallResponseMessage) tea.Cmd {
-	commands := []tea.Cmd{}
+	cmds := []tea.Cmd{}
 
 	if response.Err != nil {
-		commands = append(commands, updateHistory(response.Err))
+		cmds = append(cmds, m.conversationToHistory(response.Err))
 	} else {
 		for _, message := range response.Messages {
-			commands = append(commands, updateHistory(message))
+			cmds = append(cmds, m.conversationToHistory(message))
 		}
 	}
 
-	return tea.Batch(commands...)
+	return tea.Batch(cmds...)
 }
 
 // Handle messages from prompt command handlers.
@@ -543,19 +536,35 @@ func (m *Model) handlePlanPickerMessage(msg planpicker.Message) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// updateHistory is a helper function that takes any item and returns a tea.Cmd that will add it to the history
-// viewport.
-func updateHistory(msg any) tea.Cmd {
-	// Convert regular errors to *uimsg.Error
+// applyHistory synchronously updates the history model, for control / update messages where ordering matters.
+func (m *Model) applyHistory(msg any) tea.Cmd {
+	var cmd tea.Cmd
+
+	m.history, cmd = m.history.Update(msg)
+
+	return cmd
+}
+
+// conversationToHistory synchronously delivers content updates to history, for anything originating from (or
+// immediately preceding) the conversation loop. Reasoning deltas are accumulated in history and reset by any
+// ContentUpdate, so these must not be reordered relative to them.
+func (m *Model) conversationToHistory(msg any) tea.Cmd {
+	return m.applyHistory(newContentUpdate(msg))
+}
+
+// newContentUpdate wraps msg in a [history.ContentUpdate], converting regular errors to *uimsg.Error.
+func newContentUpdate(msg any) history.ContentUpdate {
 	if err, ok := msg.(error); ok {
 		if _, ok := msg.(*uimsg.Error); !ok {
 			msg = uimsg.ToError(err)
 		}
 	}
 
-	return func() tea.Msg {
-		return history.ContentUpdate{
-			Message: msg,
-		}
-	}
+	return history.ContentUpdate{Message: msg}
+}
+
+// updateHistory takes any item and returns a tea.Cmd that will add it to the history viewport. This is used for
+// asynchronous updates that originate in the UI, usually added to tea.Batch for handling.
+func updateHistory(msg any) tea.Cmd {
+	return uimsg.MsgToCmd(newContentUpdate(msg))
 }

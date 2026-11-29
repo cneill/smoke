@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/cneill/smoke/internal/uimsg"
 	"github.com/cneill/smoke/pkg/llms"
@@ -20,10 +19,7 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 	// TODO: smoke message type for returning an error tea.Msg to the UI for things that aren't conversation related,
 	// instead of slog.Error()? Channel?
 
-	var (
-		pendingMessage   *llms.Message
-		reasoningSummary strings.Builder
-	)
+	var pendingMessage *llms.Message
 
 	for {
 		select {
@@ -36,10 +32,8 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 
 			switch event := event.(type) {
 			case llms.EventDone:
-				reasoningSummary.Reset()
 				return
 			case llms.EventError:
-				reasoningSummary.Reset()
 				slog.Error("conversation error", "error", event.Err)
 				s.teaEmitter(AssistantResponseMessage{
 					Err: uimsg.ToError(fmt.Errorf("conversation error: %w", event.Err)),
@@ -49,8 +43,6 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 				return
 			case llms.EventFinalMessage:
 				pendingMessage = nil
-
-				reasoningSummary.Reset()
 
 				if err := session.AddMessage(event.Message); err != nil {
 					slog.Error("failed to add assistant message to session", "error", err)
@@ -63,10 +55,12 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 					Message: event.Message,
 				})
 			case llms.EventReasoningDelta:
-				s.emitReasoningDelta(&reasoningSummary, event.Text)
+				// The UI accumulates deltas itself; it resets whenever new content lands in the history.
+				s.teaEmitter(AssistantReasoningDeltaMessage{
+					LLMInfo: s.llm.LLMInfo(),
+					Text:    event.Text,
+				})
 			case llms.EventTextDelta:
-				reasoningSummary.Reset()
-
 				pendingMessage = s.updatePendingMessage(pendingMessage, event)
 				s.teaEmitter(AssistantUpdatedStreamMessage{
 					Message: pendingMessage,
@@ -77,8 +71,6 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 				})
 			case llms.EventToolCallsRequested:
 				pendingMessage = nil
-
-				reasoningSummary.Reset()
 
 				if err := runToolCalls(ctx, session, conversation, event.Message); err != nil {
 					slog.Error("failed to run tool calls", "error", err)
@@ -94,18 +86,6 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 			}
 		}
 	}
-}
-
-func (s *Smoke) emitReasoningDelta(buf *strings.Builder, text string) {
-	if text == "" {
-		return
-	}
-
-	buf.WriteString(text)
-	s.teaEmitter(AssistantReasoningMessage{
-		LLMInfo: s.llm.LLMInfo(),
-		Text:    buf.String(),
-	})
 }
 
 func (s *Smoke) updatePendingMessage(pending *llms.Message, event llms.EventTextDelta) *llms.Message {

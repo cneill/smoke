@@ -33,7 +33,7 @@ func (o *Opts) OK() error {
 
 type reasoningState struct {
 	llmInfo *llms.LLMInfo
-	text    string
+	builder strings.Builder
 }
 
 type Model struct {
@@ -171,15 +171,17 @@ func (m *Model) GetHeight() int {
 }
 
 func (m *Model) handleReasoningUpdate(msg ReasoningUpdate, wasAtBottom bool) tea.Cmd {
-	if strings.TrimSpace(msg.Text) == "" {
+	wasInactive := m.reasoning == nil
+
+	if wasInactive && strings.TrimSpace(msg.Delta) == "" {
 		return nil
 	}
 
-	wasInactive := m.reasoning == nil
-	m.reasoning = &reasoningState{
-		llmInfo: msg.LLMInfo,
-		text:    msg.Text,
+	if wasInactive {
+		m.reasoning = &reasoningState{llmInfo: msg.LLMInfo}
 	}
+
+	m.reasoning.builder.WriteString(msg.Delta)
 	m.refreshViewportContent(wasAtBottom)
 
 	if wasInactive {
@@ -250,7 +252,7 @@ func (m *Model) renderReasoningBubble() string {
 		return ""
 	}
 
-	bubble := BubbleForReasoning(m.reasoning.llmInfo, m.reasoning.text, m.reasoningSpinner.View(), m.renderer.Styles())
+	bubble := BubbleForReasoning(m.reasoning.llmInfo, m.reasoning.builder.String(), m.reasoningSpinner.View(), m.renderer.Styles())
 	if bubble.IsEmpty() {
 		return ""
 	}

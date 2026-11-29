@@ -91,13 +91,13 @@ func TestModelReasoningStreamingAndAnimation(t *testing.T) {
 		ModelName: "gpt-5",
 	}
 
-	// Whitespace-only reasoning update is ignored and does not start the spinner.
-	model, cmd := model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Text: "   "})
+	// Whitespace-only leading delta is ignored and does not start the spinner.
+	model, cmd := model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Delta: "   "})
 	assert.Nil(t, cmd)
 	assert.Contains(t, model.View(), "Welcome banner")
 
-	// First non-empty reasoning update displays the reasoning bubble and starts spinner ticks.
-	model, cmd = model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Text: "Checking package layout"})
+	// First non-empty delta displays the reasoning bubble and starts spinner ticks.
+	model, cmd = model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Delta: "Checking package layout"})
 	require.NotNil(t, cmd)
 
 	view := model.View()
@@ -107,13 +107,13 @@ func TestModelReasoningStreamingAndAnimation(t *testing.T) {
 	assert.NotContains(t, view, "Welcome banner")
 	assert.Empty(t, model.Content(), "ephemeral reasoning must be excluded from Content()")
 
-	// Subsequent reasoning update updates the text without starting a second spinner tick chain.
-	model, nextCmd := model.Update(history.ReasoningUpdate{
-		LLMInfo: llmInfo,
-		Text:    "Checking package layout\n\nFound handler",
-	})
+	// Subsequent deltas are appended without starting a second spinner tick chain.
+	model, nextCmd := model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Delta: "\n\nFound handler"})
 	assert.Nil(t, nextCmd)
-	assert.Contains(t, model.View(), "Found handler")
+
+	view = model.View()
+	assert.Contains(t, view, "Checking package layout")
+	assert.Contains(t, view, "Found handler")
 
 	// Delivering the spinner tick advances the animation and schedules another tick while active.
 	tickMsg := cmd()
@@ -138,6 +138,113 @@ func TestModelReasoningStreamingAndAnimation(t *testing.T) {
 	model, staleCmd := model.Update(tickCmd())
 	assert.Nil(t, staleCmd)
 	assert.NotContains(t, model.View(), "Found handler")
+}
+
+func TestModelReasoningDeltaAccumulation(t *testing.T) {
+	t.Parallel()
+
+	llmInfo := &llms.LLMInfo{Type: llms.LLMTypeClaude, ModelName: "claude-sonnet"}
+
+	tests := []struct {
+		name     string
+		deltas   []string
+		wantText string
+	}{
+		{
+			name:     "word fragments are concatenated",
+			deltas:   []string{"Check", "ing", " the", " files"},
+			wantText: "Checking the files",
+		},
+		{
+			name:     "whitespace-only deltas mid-stream are preserved",
+			deltas:   []string{"Reading", " ", "config"},
+			wantText: "Reading config",
+		},
+		{
+			name:     "leading whitespace-only delta is dropped",
+			deltas:   []string{"\n\n", "Planning", " changes"},
+			wantText: "Planning changes",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			model, err := history.New(&history.Opts{Width: 80, Height: 24, InitContent: "Init banner"})
+			require.NoError(t, err)
+
+			tickCmds := 0
+
+			for _, delta := range tt.deltas {
+				var cmd tea.Cmd
+
+				model, cmd = model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Delta: delta})
+				if cmd != nil {
+					tickCmds++
+				}
+			}
+
+			assert.Equal(t, 1, tickCmds, "spinner should be started exactly once per reasoning bubble")
+			assert.Contains(t, model.View(), tt.wantText)
+			assert.Empty(t, model.Content(), "ephemeral reasoning must be excluded from Content()")
+		})
+	}
+}
+
+func TestModelReasoningRestartsFreshAfterClear(t *testing.T) {
+	t.Parallel()
+
+	llmInfo := &llms.LLMInfo{Type: llms.LLMTypeChatGPT, ModelName: "gpt-5"}
+
+	tests := []struct {
+		name     string
+		clearMsg tea.Msg
+	}{
+		{
+			name: "streamed assistant text",
+			clearMsg: history.ContentUpdate{Message: llms.NewMessage(
+				llms.WithID("assistant-1"),
+				llms.WithRole(llms.RoleAssistant),
+				llms.WithLLMInfo(llmInfo),
+				llms.WithTextContent("Partial answer"),
+			)},
+		},
+		{
+			name: "tool call result",
+			clearMsg: history.ContentUpdate{Message: llms.NewMessage(
+				llms.WithID("tool-1"),
+				llms.WithRole(llms.RoleTool),
+				llms.WithTextContent("file contents"),
+				llms.WithToolCalls(llms.ToolCall{ID: "call-1", Name: "read_file"}),
+			)},
+		},
+		{
+			name:     "reasoning clear",
+			clearMsg: history.ReasoningClear{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			model, err := history.New(&history.Opts{Width: 80, Height: 30, InitContent: "Init banner"})
+			require.NoError(t, err)
+
+			model, _ = model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Delta: "First thought"})
+			require.Contains(t, model.View(), "First thought")
+
+			model, _ = model.Update(tt.clearMsg)
+
+			model, cmd := model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Delta: "Second thought"})
+			assert.NotNil(t, cmd, "a new reasoning bubble should restart the spinner")
+
+			view := model.View()
+			assert.Contains(t, view, "Second thought")
+			assert.NotContains(t, view, "First thought", "stale reasoning must not leak into the next bubble")
+		})
+	}
 }
 
 type reasoningClearTestCase struct {
@@ -237,7 +344,7 @@ func TestModelReasoningClearedByEvents(t *testing.T) {
 
 			model, cmd := model.Update(history.ReasoningUpdate{
 				LLMInfo: llmInfo,
-				Text:    "Evaluating options",
+				Delta:   "Evaluating options",
 			})
 			require.NotNil(t, cmd)
 			require.Contains(t, model.View(), "Evaluating options")
