@@ -4,15 +4,18 @@ Smoke is a Go terminal-based AI coding assistant using the bubbletea TUI library
 
 ## Structure
 
-* `cmd/smoke` - main CLI command
+* `cmd/smoke` - main CLI command (supports both interactive and oneshot mode)
 * `internal/log` - global slog setup
+* `internal/markdown` - sets up terminal Markdown rendering using `charmbracelet/glamour` for both interactive and
+  oneshot mode
 * `internal/uimsg` - shared bubbletea helpers (`MsgToCmd`, `TeaEmitter`, UI `Error` type)
 * `internal/version` - version string from ldflags or Go build info
 * `pkg/ask` - allows the LLM to ask questions
 * `pkg/commands` - user slash (/) command manager
   * `handlers/*` - one package per command (edit, export, mode, plan, rank, summarize, etc)
 * `pkg/config` - user config at `$XDG_CONFIG_HOME/smoke/config.json` (MCP servers for now), config/plans dir paths
-* `pkg/fs` - project path containment checks, `.smokeignore` exclusions, `@` path completion
+* `pkg/fs` - file system utilities, including project path containment checks, `.smokeignore` exclusions, `@` path
+  completion, plan and log file naming, and atomic file writes
 * `pkg/llmctx` - context management
   * `agentsmd` - AGENTS.md discovery
   * `modes` - operating modes (work, planning, review, plus internal summarize/ranking)
@@ -29,7 +32,7 @@ Smoke is a Go terminal-based AI coding assistant using the bubbletea TUI library
 * `pkg/plan` - LLM plans (tasks, context, completions), persisted per project so they can be resumed
 * `pkg/providers` - provider/model registry (defaults, aliases, context windows, effort options)
   * `base` - shared conversation logic
-  * `chatgpt`, `claude`, `grok`, `ollama` - provider API clients and conversation handling
+  * `chatgpt`, `claude`, `gemini`, `grok`, `ollama` - provider API clients and conversation handling
 * `pkg/smoke` - main controller: sessions, conversations, modes, per-mode tool setup, MCP clients, plans,
   summarize/rank flows
 * `pkg/tools` - LLM tool framework (`Manager`, args/params schemas)

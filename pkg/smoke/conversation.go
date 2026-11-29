@@ -10,6 +10,10 @@ import (
 )
 
 func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, conversation llms.Conversation) { //nolint:cyclop
+	// Ensure that we always terminate the turn neatly so that e.g. reasoning messages don't show up after a user
+	// cancels the loop early via the UI.
+	defer s.teaEmitter(AssistantTurnEndedMessage{})
+
 	eventsChan := conversation.Events()
 
 	// TODO: smoke message type for returning an error tea.Msg to the UI for things that aren't conversation related,
@@ -50,22 +54,14 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 				s.teaEmitter(AssistantResponseMessage{
 					Message: event.Message,
 				})
+			case llms.EventReasoningDelta:
+				// The UI accumulates deltas itself; it resets whenever new content lands in the history.
+				s.teaEmitter(AssistantReasoningDeltaMessage{
+					LLMInfo: s.llm.LLMInfo(),
+					Text:    event.Text,
+				})
 			case llms.EventTextDelta:
-				// TODO: debounce?
-				// TODO: this seems slightly gross to do here...
-				if pendingMessage == nil {
-					pendingMessage = llms.NewMessage(
-						llms.WithRole(llms.RoleAssistant),
-						llms.WithID(event.ID),
-						llms.WithLLMInfo(s.llm.LLMInfo()),
-						llms.WithTextContent(event.Text),
-					)
-				} else {
-					pendingMessage = pendingMessage.Update(
-						llms.WithChunkContent(event.Text),
-					)
-				}
-
+				pendingMessage = s.updatePendingMessage(pendingMessage, event)
 				s.teaEmitter(AssistantUpdatedStreamMessage{
 					Message: pendingMessage,
 				})
@@ -90,6 +86,23 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 			}
 		}
 	}
+}
+
+func (s *Smoke) updatePendingMessage(pending *llms.Message, event llms.EventTextDelta) *llms.Message {
+	// TODO: debounce?
+	// TODO: this seems slightly gross to do here...
+	if pending == nil {
+		return llms.NewMessage(
+			llms.WithRole(llms.RoleAssistant),
+			llms.WithID(event.ID),
+			llms.WithLLMInfo(s.llm.LLMInfo()),
+			llms.WithTextContent(event.Text),
+		)
+	}
+
+	return pending.Update(
+		llms.WithChunkContent(event.Text),
+	)
 }
 
 // runToolCalls records the assistant's tool call request in the session, executes each requested tool call, records

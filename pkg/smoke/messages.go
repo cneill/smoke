@@ -24,6 +24,17 @@ type AssistantUpdatedStreamMessage struct {
 
 func (a AssistantUpdatedStreamMessage) isSmokeMessage() {}
 
+type AssistantReasoningDeltaMessage struct {
+	LLMInfo *llms.LLMInfo
+	Text    string
+}
+
+func (a AssistantReasoningDeltaMessage) isSmokeMessage() {}
+
+type AssistantTurnEndedMessage struct{}
+
+func (a AssistantTurnEndedMessage) isSmokeMessage() {}
+
 type UsageUpdateMessage struct {
 	ContextWindowTokens int64
 }

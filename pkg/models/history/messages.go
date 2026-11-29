@@ -1,5 +1,7 @@
 package history
 
+import "github.com/cneill/smoke/pkg/llms"
+
 // ContentUpdate adds a new message to the log.
 type ContentUpdate struct {
 	Message any
@@ -9,3 +11,12 @@ type ContentUpdate struct {
 type ContentRefresh struct {
 	Log []any
 }
+
+// ReasoningUpdate updates the ephemeral active reasoning summary shown below the history log.
+type ReasoningUpdate struct {
+	LLMInfo *llms.LLMInfo
+	Delta   string
+}
+
+// ReasoningClear clears any active reasoning summary from the viewport.
+type ReasoningClear struct{}

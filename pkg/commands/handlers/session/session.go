@@ -46,8 +46,8 @@ func (s *Session) Run(_ context.Context, msg commands.PromptMessage, session *ll
 
 	newSession, err := llms.NewSession(&llms.SessionOpts{
 		Name:            session.Name,
+		SystemMessage:   "-", // Gets reset by ResetSystemMessage below
 		Config:          session.Config,
-		SystemMessage:   session.SystemMessage,
 		Tools:           session.Tools,
 		SystemAsMessage: session.SystemAsMessage,
 		Mode:            session.GetMode(),
@@ -56,19 +56,20 @@ func (s *Session) Run(_ context.Context, msg commands.PromptMessage, session *ll
 		return nil, fmt.Errorf("failed to create new session: %w", err)
 	}
 
-	historyMsg := "Started new LLM session"
+	historyMsg := "Started new LLM session, reset plan, and "
 	if command == sessionClear {
-		historyMsg += " and cleared history."
+		historyMsg += "cleared history."
 	} else {
-		historyMsg += " and preserved history."
+		historyMsg += "preserved history."
 	}
 
 	update := commands.SessionUpdateMessage{
-		PromptMessage: msg,
-		Session:       newSession,
-		Message:       historyMsg,
-		ResetHistory:  command == sessionClear,
-		ResetPlan:     true,
+		PromptMessage:      msg,
+		Session:            newSession,
+		Message:            historyMsg,
+		ResetSystemMessage: true,
+		ResetHistory:       command == sessionClear,
+		ResetPlan:          true,
 	}
 
 	return uimsg.MsgToCmd(update), nil

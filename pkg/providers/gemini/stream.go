@@ -41,9 +41,14 @@ func newStreamAccumulator() *streamAccumulator {
 	}
 }
 
-// Handle applies a single stream event. It returns any model output text contained in the event so the caller can
-// emit it as a text delta.
-func (a *streamAccumulator) Handle(event interactions.InteractionSSEEvent) (string, error) {
+type streamDelta struct {
+	text      string
+	reasoning string
+}
+
+// Handle applies a single stream event. It returns any model output text or reasoning summary contained in the event
+// so the caller can emit deltas.
+func (a *streamAccumulator) Handle(event interactions.InteractionSSEEvent) (streamDelta, error) {
 	switch event.Type { //nolint:exhaustive // Unknown and future event types are logged and ignored.
 	case interactions.InteractionSSEEventTypeInteractionCreated:
 		a.startHop(event.InteractionCreatedEvent)
@@ -52,18 +57,18 @@ func (a *streamAccumulator) Handle(event interactions.InteractionSSEEvent) (stri
 	case interactions.InteractionSSEEventTypeStepDelta:
 		return a.applyDelta(event.StepDelta), nil
 	case interactions.InteractionSSEEventTypeStepStop:
-		return "", a.stopStep(event.StepStop)
+		return streamDelta{}, a.stopStep(event.StepStop)
 	case interactions.InteractionSSEEventTypeInteractionStatusUpdate:
 		a.statusUpdate(event.InteractionStatusUpdate)
 	case interactions.InteractionSSEEventTypeInteractionCompleted:
 		a.complete(event.InteractionCompletedEvent)
 	case interactions.InteractionSSEEventTypeError:
-		return "", streamError(event.ErrorEvent)
+		return streamDelta{}, streamError(event.ErrorEvent)
 	default:
 		slog.Debug("ignoring unhandled Interactions stream event", "type", event.Type)
 	}
 
-	return "", nil
+	return streamDelta{}, nil
 }
 
 // Steps returns the steps from all finished hops followed by the current hop's steps in index order.
@@ -152,19 +157,20 @@ func (a *streamAccumulator) setUsage(usage *interactions.Usage) {
 	}
 }
 
-// applyDelta merges a step delta into the step at its index and returns any model output text it carried.
-func (a *streamAccumulator) applyDelta(delta *interactions.StepDelta) string {
+// applyDelta merges a step delta into the step at its index and returns any model output text or reasoning summary it
+// carried.
+func (a *streamAccumulator) applyDelta(delta *interactions.StepDelta) streamDelta {
 	if delta == nil {
-		return ""
+		return streamDelta{}
 	}
 
 	data := delta.Delta
 
 	switch data.Type { //nolint:exhaustive // Media and server-side tool deltas are not used by Smoke.
 	case interactions.StepDeltaDataTypeText:
-		return a.applyTextDelta(delta.Index, data.TextDelta)
+		return streamDelta{text: a.applyTextDelta(delta.Index, data.TextDelta)}
 	case interactions.StepDeltaDataTypeThoughtSummary:
-		a.applyThoughtSummary(delta.Index, data.ThoughtSummaryDelta)
+		return streamDelta{reasoning: a.applyThoughtSummary(delta.Index, data.ThoughtSummaryDelta)}
 	case interactions.StepDeltaDataTypeThoughtSignature:
 		a.applyThoughtSignature(delta.Index, data.ThoughtSignatureDelta)
 	case interactions.StepDeltaDataTypeArgumentsDelta:
@@ -173,7 +179,7 @@ func (a *streamAccumulator) applyDelta(delta *interactions.StepDelta) string {
 		slog.Debug("ignoring unhandled Interactions step delta", "type", data.Type, "index", delta.Index)
 	}
 
-	return ""
+	return streamDelta{}
 }
 
 func (a *streamAccumulator) applyTextDelta(index int, delta *interactions.TextDelta) string {
@@ -191,14 +197,19 @@ func (a *streamAccumulator) applyTextDelta(index int, delta *interactions.TextDe
 	return delta.Text
 }
 
-func (a *streamAccumulator) applyThoughtSummary(index int, delta *interactions.ThoughtSummaryDelta) {
+func (a *streamAccumulator) applyThoughtSummary(index int, delta *interactions.ThoughtSummaryDelta) string {
 	if delta == nil || delta.Content == nil || delta.Content.Type != interactions.ContentTypeText {
-		return
+		return ""
 	}
 
-	if step := a.stepAt(index, interactions.StepTypeThought); step != nil {
-		appendThoughtSummary(step.ThoughtStep, delta.Content.TextContent.Text)
+	step := a.stepAt(index, interactions.StepTypeThought)
+	if step == nil {
+		return ""
 	}
+
+	appendThoughtSummary(step.ThoughtStep, delta.Content.TextContent.Text)
+
+	return delta.Content.TextContent.Text
 }
 
 func (a *streamAccumulator) applyThoughtSignature(index int, delta *interactions.ThoughtSignatureDelta) {

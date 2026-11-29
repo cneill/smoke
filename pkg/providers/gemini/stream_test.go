@@ -16,10 +16,11 @@ func TestStreamAccumulatorBuildsSteps(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		events   string
-		wantText string
-		check    func(t *testing.T, steps []interactions.Step)
+		name          string
+		events        string
+		wantText      string
+		wantReasoning string
+		check         func(t *testing.T, steps []interactions.Step)
 	}{
 		{
 			name: "text deltas concatenate",
@@ -62,7 +63,8 @@ func TestStreamAccumulatorBuildsSteps(t *testing.T) {
 				{"event_type":"step.start","index":1,"step":{"type":"model_output"}},
 				{"event_type":"step.delta","index":1,"delta":{"type":"text","text":"answer"}}
 			]`,
-			wantText: "answer",
+			wantText:      "answer",
+			wantReasoning: "thinking",
 			check: func(t *testing.T, steps []interactions.Step) {
 				t.Helper()
 				require.Len(t, steps, 2)
@@ -78,9 +80,10 @@ func TestStreamAccumulatorBuildsSteps(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			accumulator, text, err := accumulate(t, test.events)
+			accumulator, delta, err := accumulate(t, test.events)
 			require.NoError(t, err)
-			assert.Equal(t, test.wantText, text)
+			assert.Equal(t, test.wantText, delta.text)
+			assert.Equal(t, test.wantReasoning, delta.reasoning)
 			test.check(t, accumulator.Steps())
 		})
 	}
@@ -105,7 +108,7 @@ func TestStreamAccumulatorCompletedSnapshotOverridesStreamedSteps(t *testing.T) 
 func TestStreamAccumulatorMultiHopKeepsPriorSteps(t *testing.T) {
 	t.Parallel()
 
-	accumulator, text, err := accumulate(t, `[
+	accumulator, delta, err := accumulate(t, `[
 		{"event_type":"interaction.created","interaction":{"id":"hop1","status":"in_progress"}},
 		{"event_type":"step.start","index":0,"step":{"type":"model_output"}},
 		{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"first "}},
@@ -118,7 +121,8 @@ func TestStreamAccumulatorMultiHopKeepsPriorSteps(t *testing.T) {
 	]`)
 	require.NoError(t, err)
 
-	assert.Equal(t, "first second", text)
+	assert.Equal(t, "first second", delta.text)
+	assert.Empty(t, delta.reasoning)
 	assert.Equal(t, "hop2", accumulator.id)
 	assert.Equal(t, interactions.InteractionStatusCompleted, accumulator.status)
 	assert.Equal(t, 7, utils.Deref(accumulator.usage.TotalInputTokens))
@@ -168,9 +172,10 @@ func TestStreamAccumulatorNilPayloadsDoNotPanic(t *testing.T) {
 	}
 
 	for _, event := range events {
-		text, err := accumulator.Handle(event)
+		delta, err := accumulator.Handle(event)
 		require.NoError(t, err)
-		assert.Empty(t, text)
+		assert.Empty(t, delta.text)
+		assert.Empty(t, delta.reasoning)
 	}
 
 	_, err := accumulator.Handle(interactions.InteractionSSEEvent{Type: interactions.InteractionSSEEventTypeError})
@@ -212,9 +217,9 @@ func TestStreamAccumulatorErrors(t *testing.T) {
 	}
 }
 
-// accumulate feeds JSON-encoded SSE events through a new accumulator, returning the concatenated text deltas and the
-// first error encountered.
-func accumulate(t *testing.T, raw string) (*streamAccumulator, string, error) {
+// accumulate feeds JSON-encoded SSE events through a new accumulator, returning the concatenated text and reasoning
+// deltas and the first error encountered.
+func accumulate(t *testing.T, raw string) (*streamAccumulator, streamDelta, error) {
 	t.Helper()
 
 	var events []interactions.InteractionSSEEvent
@@ -223,16 +228,20 @@ func accumulate(t *testing.T, raw string) (*streamAccumulator, string, error) {
 
 	accumulator := newStreamAccumulator()
 
-	var text strings.Builder
+	var (
+		text      strings.Builder
+		reasoning strings.Builder
+	)
 
 	for _, event := range events {
 		delta, err := accumulator.Handle(event)
 		if err != nil {
-			return accumulator, text.String(), err
+			return accumulator, streamDelta{text: text.String(), reasoning: reasoning.String()}, err
 		}
 
-		text.WriteString(delta)
+		text.WriteString(delta.text)
+		reasoning.WriteString(delta.reasoning)
 	}
 
-	return accumulator, text.String(), nil
+	return accumulator, streamDelta{text: text.String(), reasoning: reasoning.String()}, nil
 }

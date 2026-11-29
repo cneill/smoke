@@ -11,6 +11,13 @@ type EventTextDelta struct {
 
 func (e EventTextDelta) isEvent() {}
 
+type EventReasoningDelta struct {
+	ID   string
+	Text string
+}
+
+func (e EventReasoningDelta) isEvent() {}
+
 type EventToolCallsRequested struct {
 	Message *Message
 }

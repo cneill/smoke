@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/cneill/smoke/pkg/llms"
 )
 
 type Opts struct {
@@ -29,12 +31,21 @@ func (o *Opts) OK() error {
 	return nil
 }
 
+type reasoningState struct {
+	llmInfo *llms.LLMInfo
+	builder strings.Builder
+}
+
 type Model struct {
 	viewport viewport.Model
 	renderer *Renderer
 
-	initContent string
-	log         *Log
+	initContent      string
+	log              *Log
+	cachedLogContent string
+
+	reasoning        *reasoningState
+	reasoningSpinner spinner.Model
 
 	pendingG  bool
 	lastGTime time.Time
@@ -50,12 +61,16 @@ func New(opts *Opts) (*Model, error) {
 		return nil, err
 	}
 
+	reasoningSpinner := spinner.New()
+	reasoningSpinner.Spinner = spinner.MiniDot
+
 	model := &Model{
 		viewport: getViewport(opts),
 		renderer: renderer,
 
-		initContent: opts.InitContent,
-		log:         NewLog(),
+		initContent:      opts.InitContent,
+		log:              NewLog(),
+		reasoningSpinner: reasoningSpinner,
 	}
 
 	return model, nil
@@ -89,24 +104,24 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case ContentUpdate:
+		m.reasoning = nil
 		m.log.AddMessage(msg.Message)
-		m.viewport.SetContent(m.renderLogContent())
-		// only scroll down if we were already at the bottom before updating the history
-		if wasAtBottom {
-			m.viewport.GotoBottom()
-		}
+		m.cachedLogContent = m.renderLogContent()
+		m.refreshViewportContent(wasAtBottom)
 	case ContentRefresh:
+		m.reasoning = nil
 		m.log.RefreshLog(msg.Log)
-
-		if logContent := m.renderLogContent(); strings.TrimSpace(logContent) != "" {
-			m.viewport.SetContent(logContent)
-		} else {
-			m.viewport.SetContent(m.initContent)
+		m.cachedLogContent = m.renderLogContent()
+		m.refreshViewportContent(wasAtBottom)
+	case ReasoningUpdate:
+		return m, m.handleReasoningUpdate(msg, wasAtBottom)
+	case ReasoningClear:
+		if m.reasoning != nil {
+			m.reasoning = nil
+			m.refreshViewportContent(wasAtBottom)
 		}
-
-		if wasAtBottom {
-			m.viewport.GotoBottom()
-		}
+	case spinner.TickMsg:
+		return m, m.handleSpinnerTick(msg, wasAtBottom)
 	case tea.KeyMsg:
 		return m, m.handleKeyMsg(msg)
 
@@ -126,16 +141,25 @@ func (m *Model) View() string {
 }
 
 // Content returns the full rendered history log, not just the portion visible in the viewport.
-// Initial viewport content is excluded, even when the log is empty.
+// Initial viewport content and ephemeral reasoning summaries are excluded, even when the log is empty.
 func (m *Model) Content() string {
-	return m.renderLogContent()
+	return m.cachedLogContent
 }
 
 func (m *Model) Resize(width, height int) {
-	m.viewport.Width = width
-	m.viewport.Height = height
+	wasAtBottom := m.viewport.AtBottom()
+	widthChanged := width != m.viewport.Width
 
-	m.renderer.Resize(width)
+	m.viewport.Width, m.viewport.Height = width, height
+
+	// TODO: This may or may not be the right move here - more efficient, but seems to result in long lines getting
+	// chopped even when resizing the width...
+	if widthChanged {
+		m.renderer.Resize(width)
+		m.cachedLogContent = m.renderLogContent()
+	}
+
+	m.refreshViewportContent(wasAtBottom)
 }
 
 func (m *Model) GetWidth() int {
@@ -144,6 +168,40 @@ func (m *Model) GetWidth() int {
 
 func (m *Model) GetHeight() int {
 	return m.viewport.Height
+}
+
+func (m *Model) handleReasoningUpdate(msg ReasoningUpdate, wasAtBottom bool) tea.Cmd {
+	wasInactive := m.reasoning == nil
+
+	if wasInactive && strings.TrimSpace(msg.Delta) == "" {
+		return nil
+	}
+
+	if wasInactive {
+		m.reasoning = &reasoningState{llmInfo: msg.LLMInfo}
+	}
+
+	m.reasoning.builder.WriteString(msg.Delta)
+	m.refreshViewportContent(wasAtBottom)
+
+	if wasInactive {
+		return m.reasoningSpinner.Tick
+	}
+
+	return nil
+}
+
+func (m *Model) handleSpinnerTick(msg spinner.TickMsg, wasAtBottom bool) tea.Cmd {
+	if m.reasoning == nil {
+		return nil
+	}
+
+	var cmd tea.Cmd
+
+	m.reasoningSpinner, cmd = m.reasoningSpinner.Update(msg)
+	m.refreshViewportContent(wasAtBottom)
+
+	return cmd
 }
 
 func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
@@ -168,6 +226,38 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 	}
 
 	return cmd
+}
+
+func (m *Model) refreshViewportContent(wasAtBottom bool) {
+	var content string
+
+	switch {
+	case m.reasoning != nil:
+		content = m.cachedLogContent + m.renderReasoningBubble() + "\n"
+	case strings.TrimSpace(m.cachedLogContent) != "":
+		content = m.cachedLogContent
+	default:
+		content = m.initContent
+	}
+
+	m.viewport.SetContent(content)
+
+	if wasAtBottom {
+		m.viewport.GotoBottom()
+	}
+}
+
+func (m *Model) renderReasoningBubble() string {
+	if m.reasoning == nil {
+		return ""
+	}
+
+	bubble := BubbleForReasoning(m.reasoning.llmInfo, m.reasoning.builder.String(), m.reasoningSpinner.View(), m.renderer.Styles())
+	if bubble.IsEmpty() {
+		return ""
+	}
+
+	return m.renderer.RenderBubble(bubble)
 }
 
 func (m *Model) renderLogContent() string {

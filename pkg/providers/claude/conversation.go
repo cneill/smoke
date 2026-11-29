@@ -82,7 +82,12 @@ func (c *conversation) sendStream(ctx context.Context) error { //nolint:cyclop
 			})
 		// TODO: handle InputJSONDelta type?
 		case anthropic.ThinkingDelta:
-			// slog.Debug("Thinking...", "text", deltaType.Thinking)
+			if deltaType.Thinking != "" {
+				c.Emit(ctx, llms.EventReasoningDelta{
+					ID:   accumulator.ID,
+					Text: deltaType.Thinking,
+				})
+			}
 		case anthropic.InputJSONDelta:
 			// ignore - partial JSON is useless except to say "working on a tool call", perhaps
 		default:
