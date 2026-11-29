@@ -11,6 +11,10 @@ import (
 )
 
 func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, conversation llms.Conversation) { //nolint:cyclop
+	// Ensure that we always terminate the turn neatly so that e.g. reasoning messages don't show up after a user
+	// cancels the loop early via the UI.
+	defer s.teaEmitter(AssistantTurnEndedMessage{})
+
 	eventsChan := conversation.Events()
 
 	// TODO: smoke message type for returning an error tea.Msg to the UI for things that aren't conversation related,

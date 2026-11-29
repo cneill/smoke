@@ -148,12 +148,17 @@ func (m *Model) Content() string {
 
 func (m *Model) Resize(width, height int) {
 	wasAtBottom := m.viewport.AtBottom()
+	widthChanged := width != m.viewport.Width
 
-	m.viewport.Width = width
-	m.viewport.Height = height
+	m.viewport.Width, m.viewport.Height = width, height
 
-	m.renderer.Resize(width)
-	m.cachedLogContent = m.renderLogContent()
+	// TODO: This may or may not be the right move here - more efficient, but seems to result in long lines getting
+	// chopped even when resizing the width...
+	if widthChanged {
+		m.renderer.Resize(width)
+		m.cachedLogContent = m.renderLogContent()
+	}
+
 	m.refreshViewportContent(wasAtBottom)
 }
 

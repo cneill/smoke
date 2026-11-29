@@ -31,6 +31,10 @@ type AssistantReasoningMessage struct {
 
 func (a AssistantReasoningMessage) isSmokeMessage() {}
 
+type AssistantTurnEndedMessage struct{}
+
+func (a AssistantTurnEndedMessage) isSmokeMessage() {}
+
 type UsageUpdateMessage struct {
 	ContextWindowTokens int64
 }
