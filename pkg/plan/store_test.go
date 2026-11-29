@@ -6,26 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cneill/smoke/pkg/config"
 	"github.com/cneill/smoke/pkg/plan"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestStoreBucketNaming(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", configDir)
-
-	projectPath := filepath.Join(t.TempDir(), "My Project!")
-	plansDir, err := config.GetPlansDirPath()
-	require.NoError(t, err)
-
-	bucket, err := plan.NewProjectBucket(plansDir, projectPath)
-	require.NoError(t, err)
-
-	assert.Equal(t, "my_project", bucket.Slug())
-	assert.Equal(t, filepath.Join(plansDir, bucket.Name()), bucket.Path())
-}
 
 func TestStoreLazyManagerCreatesFilesOnFirstWrite(t *testing.T) {
 	configDir := t.TempDir()
@@ -34,19 +18,19 @@ func TestStoreLazyManagerCreatesFilesOnFirstWrite(t *testing.T) {
 	store, err := plan.NewStore(t.TempDir())
 	require.NoError(t, err)
 
-	manager, metadata, err := store.NewLazyManager("main")
+	manager, metadata, err := store.NewLazyManager("main", "")
 	require.NoError(t, err)
 
 	assert.NoDirExists(t, metadata.BucketPath)
 	assert.NoFileExists(t, metadata.LogPath)
-	assert.NoFileExists(t, store.Bucket.PlanMetadataPath(metadata.PlanID))
+	assert.NoFileExists(t, store.Bucket.FilePath(metadata.PlanID+".meta.json"))
 
 	item := plan.NewTaskItem("task1", "do the thing", plan.OperationAdd).ToUnion()
 	require.NoError(t, manager.HandleItem(item))
 
 	assert.DirExists(t, metadata.BucketPath)
 	assert.FileExists(t, metadata.LogPath)
-	assert.FileExists(t, store.Bucket.PlanMetadataPath(metadata.PlanID))
+	assert.FileExists(t, store.Bucket.FilePath(metadata.PlanID+".meta.json"))
 
 	readMetadata, err := store.ReadMetadata(metadata.PlanID)
 	require.NoError(t, err)
@@ -62,14 +46,14 @@ func TestStoreListAndOpenCurrentProjectPlans(t *testing.T) {
 	store, err := plan.NewStore(filepath.Join(t.TempDir(), "project"))
 	require.NoError(t, err)
 
-	oldManager, oldMetadata, err := store.NewLazyManager("main")
+	oldManager, oldMetadata, err := store.NewLazyManager("main", "")
 	require.NoError(t, err)
 	require.NoError(t, oldManager.HandleItem(plan.NewTaskItem("old", "old plan", plan.OperationAdd).ToUnion()))
 
 	oldMetadata.LastUsedAt = time.Now().Add(-time.Hour)
 	require.NoError(t, store.WriteMetadata(oldMetadata))
 
-	newManager, newMetadata, err := store.NewLazyManager("main")
+	newManager, newMetadata, err := store.NewLazyManager("main", "")
 	require.NoError(t, err)
 	require.NoError(t, newManager.HandleItem(plan.NewTaskItem("new", "new plan", plan.OperationAdd).ToUnion()))
 
@@ -78,7 +62,7 @@ func TestStoreListAndOpenCurrentProjectPlans(t *testing.T) {
 
 	otherStore, err := plan.NewStore(filepath.Join(t.TempDir(), "other"))
 	require.NoError(t, err)
-	otherManager, _, err := otherStore.NewLazyManager("main")
+	otherManager, _, err := otherStore.NewLazyManager("main", "")
 	require.NoError(t, err)
 	require.NoError(t, otherManager.HandleItem(plan.NewTaskItem("other", "other plan", plan.OperationAdd).ToUnion()))
 
@@ -107,4 +91,33 @@ func TestLazyManagerFromPathDoesNotCreateBeforeWrite(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 
 	require.Empty(t, manager.AllItems())
+}
+
+func TestStoreNewLazyManagerRespectsExplicitPlanID(t *testing.T) {
+	tests := []struct {
+		name           string
+		explicitPlanID string
+	}{
+		{name: "uses_explicit_plan_id", explicitPlanID: "20261128T220000-main-deadbeef"},
+		{name: "generates_plan_id_when_empty", explicitPlanID: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+			store, err := plan.NewStore(t.TempDir())
+			require.NoError(t, err)
+
+			_, metadata, err := store.NewLazyManager("main", test.explicitPlanID)
+			require.NoError(t, err)
+
+			if test.explicitPlanID != "" {
+				assert.Equal(t, test.explicitPlanID, metadata.PlanID)
+				assert.Equal(t, store.Bucket.FilePath(test.explicitPlanID+".jsonl"), metadata.LogPath)
+			} else {
+				assert.NotEmpty(t, metadata.PlanID)
+			}
+		})
+	}
 }

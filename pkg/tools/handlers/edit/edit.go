@@ -2,7 +2,9 @@ package edit
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 
 const (
 	ParamPath    = "path"
+	ParamCreate  = "create"
 	ParamEdits   = "edits"
 	ParamOldText = "old_text"
 	ParamNewText = "new_text"
@@ -37,10 +40,11 @@ func (e *Edit) Name() string { return tools.NameEdit }
 
 func (e *Edit) Description() string {
 	examples := tools.CollectExamples(e.Examples()...)
-	description := "Apply one or more string replacements to the file at %q. Provide an %q array of objects, " +
+	description := "Apply one or more edits/string replacements to the file at %q. Provide an %q array of objects, " +
 		"each with %q and %q. Every %q must match EXACTLY once in the original file contents, otherwise error. All " +
 		"matches are resolved against the ORIGINAL file. Overlapping replacements are rejected. Don't send multiple " +
-		"NEARBY edits, merge them into one edit. Keep edits as small as possible, avoid useless filler.%s"
+		"NEARBY edits, merge them into one edit. Keep edits as small as possible, avoid useless filler.\nWhen %q is " +
+		"provided to create a new file, %q is ignored. %q with an existing path or more than 1 edit is an error. %s"
 
 	return fmt.Sprintf(
 		description,
@@ -49,6 +53,9 @@ func (e *Edit) Description() string {
 		ParamOldText,
 		ParamNewText,
 		ParamOldText,
+		ParamCreate,
+		ParamOldText,
+		ParamCreate,
 		examples,
 	)
 }
@@ -71,6 +78,18 @@ func (e *Edit) Examples() tools.Examples {
 				},
 			},
 		},
+		{
+			Description: `Create a new file in "pkg/example.txt" with contents "hello"`,
+			Args: tools.Args{
+				ParamPath:   "pkg/example.txt",
+				ParamCreate: true,
+				ParamEdits: []any{
+					map[string]any{
+						ParamNewText: "hello",
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -83,6 +102,13 @@ func (e *Edit) Params() tools.Params {
 			Required:    true,
 		},
 		{
+			Key: ParamCreate,
+			Description: fmt.Sprintf("%q is a non-existent file that should be created (only 1 edit allowed, %q ignored)",
+				ParamPath, ParamOldText),
+			Type:     tools.ParamTypeBoolean,
+			Required: false,
+		},
+		{
 			Key:         ParamEdits,
 			Description: "An array of string replacement operations to apply against the original file contents",
 			Type:        tools.ParamTypeArray,
@@ -93,7 +119,7 @@ func (e *Edit) Params() tools.Params {
 					Key:         ParamOldText,
 					Description: "The exact original string that must appear exactly once in the file",
 					Type:        tools.ParamTypeString,
-					Required:    true,
+					Required:    false,
 				},
 				{
 					Key:         ParamNewText,
@@ -106,9 +132,9 @@ func (e *Edit) Params() tools.Params {
 	}
 }
 
-func (e *Edit) Run(_ context.Context, args tools.Args) (*tools.Output, error) {
+func (e *Edit) Run(_ context.Context, args tools.Args) (*tools.Output, error) { //nolint:cyclop
 	path := args.GetString(ParamPath)
-	if path == nil {
+	if path == nil || *path == "" {
 		return nil, fmt.Errorf("%w: no path supplied", tools.ErrArguments)
 	}
 
@@ -117,14 +143,29 @@ func (e *Edit) Run(_ context.Context, args tools.Args) (*tools.Output, error) {
 		return nil, fmt.Errorf("%w: path error: %w", tools.ErrArguments, err)
 	}
 
+	createRaw := args.GetBool(ParamCreate)
+	create := createRaw != nil && *createRaw
+
 	edits := args.GetArgsObjectSlice(ParamEdits)
 	if len(edits) == 0 {
 		return nil, fmt.Errorf("%w: no edits supplied", tools.ErrArguments)
 	}
 
+	// Bail early if we are creating rather than editing
+	if create {
+		return e.create(*path, fullPath, edits)
+	}
+
+	stat, err := os.Stat(fullPath)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to stat %q: %w", tools.ErrFileSystem, *path, err)
+	}
+
+	mode := stat.Mode()
+
 	original, err := os.ReadFile(fullPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read file %q: %w", tools.ErrFileSystem, *path, err)
+		return nil, fmt.Errorf("%w: failed to read %q contents: %w", tools.ErrFileSystem, *path, err)
 	}
 
 	replacements, err := e.collectReplacements(string(original), edits)
@@ -133,11 +174,37 @@ func (e *Edit) Run(_ context.Context, args tools.Args) (*tools.Output, error) {
 	}
 
 	updated := applyReplacements(string(original), replacements)
-	if err := os.WriteFile(fullPath, []byte(updated), 0o644); err != nil { //nolint:gosec
+	if err := smokefs.AtomicWrite(fullPath, []byte(updated), mode); err != nil {
 		return nil, fmt.Errorf("%w: failed to write contents to %q: %w", tools.ErrFileSystem, *path, err)
 	}
 
 	return &tools.Output{Text: fmt.Sprintf("Applied %d edit(s) to %q", len(replacements), *path)}, nil
+}
+
+func (e *Edit) create(path, fullPath string, edits []tools.Args) (*tools.Output, error) {
+	if len(edits) != 1 {
+		return nil, fmt.Errorf("%w: exactly 1 edit allowed when creating a file", tools.ErrArguments)
+	}
+
+	_, err := os.Stat(fullPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: failed to stat %q, expecting no existing file: %w", tools.ErrFileSystem, path, err)
+	}
+
+	if err == nil {
+		return nil, fmt.Errorf("%w: refusing to overwrite existing file %q", tools.ErrFileSystem, path)
+	}
+
+	newText := edits[0].GetString(ParamNewText)
+	if newText == nil {
+		return nil, fmt.Errorf(`%w: missing %q on edit (can be "" for an empty file)`, tools.ErrArguments, ParamNewText)
+	}
+
+	if err := smokefs.AtomicWrite(fullPath, []byte(*newText), 0o644); err != nil {
+		return nil, fmt.Errorf("%w: failed to write contents to new file %q: %w", tools.ErrFileSystem, path, err)
+	}
+
+	return &tools.Output{Text: fmt.Sprintf("Wrote contents to %q", path)}, nil
 }
 
 func (e *Edit) collectReplacements(contents string, edits []tools.Args) ([]replacement, error) {

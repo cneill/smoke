@@ -12,6 +12,7 @@ import (
 	"github.com/cneill/smoke/internal/log"
 	"github.com/cneill/smoke/internal/version"
 	"github.com/cneill/smoke/pkg/config"
+	"github.com/cneill/smoke/pkg/fs"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/models/ui"
 	"github.com/cneill/smoke/pkg/providers"
@@ -46,18 +47,57 @@ func validate(cmd *cli.Command) error {
 	return nil
 }
 
-func setupLogFile(cmd *cli.Command) (*os.File, error) {
+func getRawProjectPath(cmd *cli.Command) (string, error) {
+	args := cmd.Args()
+	if args.Len() > 0 {
+		return args.First(), nil
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("failed to get current working directory: %w", err)
+	}
+
+	return cwd, nil
+}
+
+func setupLogFile(cmd *cli.Command, sessionID string) (*os.File, error) {
 	level := slog.LevelInfo
 	if cmd.Bool(FlagDebug) {
 		level = slog.LevelDebug
 	}
 
-	var (
-		logFileName = cmd.String(FlagSessionName) + "_log.log"
-		err         error
-	)
+	if sessionID == "" {
+		sessionID = fs.NewSessionID(cmd.String(FlagSessionName))
+	}
 
-	logFile, err := os.OpenFile(logFileName, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	rawProjectPath, err := getRawProjectPath(cmd)
+	if err != nil {
+		return nil, err
+	}
+
+	projectPath, err := fs.ResolveProjectPath(rawProjectPath, cmd.Bool(FlagNoGit))
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve project path: %w", err)
+	}
+
+	logsDir, err := config.GetLogsDirPath()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get logs directory: %w", err)
+	}
+
+	bucket, err := fs.NewProjectBucket(logsDir, projectPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create log bucket: %w", err)
+	}
+
+	if err := os.MkdirAll(bucket.Path(), 0o755); err != nil {
+		return nil, fmt.Errorf("failed to create log bucket directory %q: %w", bucket.Path(), err)
+	}
+
+	logFilePath := bucket.FilePath(sessionID + ".jsonl")
+
+	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open log file: %w", err)
 	}
@@ -105,16 +145,9 @@ func getLLMConfig(cmd *cli.Command) (*llms.Config, error) {
 }
 
 func getSmokeInstance(ctx context.Context, cmd *cli.Command, extraOpts ...smoke.OptFunc) (*smoke.Smoke, error) {
-	args := cmd.Args()
-
-	projectPath := args.First()
-	if args.Len() == 0 {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get current working directory: %w", err)
-		}
-
-		projectPath = cwd
+	projectPath, err := getRawProjectPath(cmd)
+	if err != nil {
+		return nil, err
 	}
 
 	sessionName := cmd.String(FlagSessionName)
@@ -155,7 +188,9 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		return runOneShot(ctx, cmd)
 	}
 
-	logFile, err := setupLogFile(cmd)
+	sessionID := fs.NewSessionID(cmd.String(FlagSessionName))
+
+	logFile, err := setupLogFile(cmd, sessionID)
 	if err != nil {
 		return fmt.Errorf("%w: failed to set up log file: %w", ErrInit, err)
 	}
@@ -166,7 +201,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		}
 	}()
 
-	smokeInstance, err := getSmokeInstance(ctx, cmd)
+	smokeInstance, err := getSmokeInstance(ctx, cmd, smoke.WithSessionID(sessionID))
 	if err != nil {
 		return fmt.Errorf("%w: failed to set up smoke controller: %w", ErrInit, err)
 	}

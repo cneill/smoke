@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"strconv"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 
 	"github.com/cneill/smoke/internal/uimsg"
 	"github.com/cneill/smoke/pkg/commands"
+	"github.com/cneill/smoke/pkg/fs"
 	"github.com/cneill/smoke/pkg/llms"
 )
 
@@ -49,7 +49,7 @@ func (e *Export) Run(_ context.Context, msg commands.PromptMessage, session *llm
 
 	slog.Debug("exporting session to file as markdown", "path", path, "num_messages", len(session.Messages))
 
-	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+	if err := fs.AtomicWrite(path, buf.Bytes(), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to export session to file %q: %w", path, err)
 	}
 

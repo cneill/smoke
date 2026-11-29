@@ -13,6 +13,7 @@ import (
 
 	"github.com/cneill/smoke/internal/log"
 	"github.com/cneill/smoke/internal/markdown"
+	"github.com/cneill/smoke/pkg/fs"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/smoke"
 	"github.com/urfave/cli/v3"
@@ -46,8 +47,10 @@ func runOneShot(ctx context.Context, cmd *cli.Command) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	sessionID := fs.NewSessionID(cmd.String(FlagSessionName))
+
 	if cmd.Bool(FlagDebug) {
-		logFile, err := setupLogFile(cmd)
+		logFile, err := setupLogFile(cmd, sessionID)
 		if err != nil {
 			return fmt.Errorf("%w: failed to set up log file: %w", ErrOneShot, err)
 		}
@@ -61,7 +64,7 @@ func runOneShot(ctx context.Context, cmd *cli.Command) error {
 		log.Setup(io.Discard, slog.LevelInfo)
 	}
 
-	smokeInstance, err := getSmokeInstance(ctx, cmd, smoke.WithOneShot())
+	smokeInstance, err := getSmokeInstance(ctx, cmd, smoke.WithOneShot(), smoke.WithSessionID(sessionID))
 	if err != nil {
 		return fmt.Errorf("%w: failed to set up smoke controller: %w", ErrOneShot, err)
 	}

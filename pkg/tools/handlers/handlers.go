@@ -18,7 +18,6 @@ import (
 	planupdate "github.com/cneill/smoke/pkg/tools/handlers/plan/update"
 	"github.com/cneill/smoke/pkg/tools/handlers/readfile"
 	activate_skill "github.com/cneill/smoke/pkg/tools/handlers/skills"
-	"github.com/cneill/smoke/pkg/tools/handlers/writefile"
 )
 
 func AllTools() []tools.Initializer {
@@ -41,7 +40,6 @@ func AllTools() []tools.Initializer {
 		planupdate.New,
 		// playwright.New,
 		readfile.New,
-		writefile.New,
 	}
 }
 

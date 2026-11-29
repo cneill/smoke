@@ -30,16 +30,16 @@ GLOBAL OPTIONS:
    LLM Configuration
 
    --effort string, -e string     The effort used for 'thinking'. Varies by provider. [$SMOKE_EFFORT]
-   --max-tokens int, -t int       The max tokens to return in any given response (default: 8192) [$SMOKE_MAX_TOKENS]
+   --max-tokens int, -t int       The max tokens to return in any given response (default: 16384) [$SMOKE_MAX_TOKENS]
    --model string, -m string      The provider's model to use, or an alias for it [$SMOKE_MODEL]
    --no-stream, -S                Disable streamed responses [$SMOKE_NO_STREAM]
-   --provider string, -p string   One of the following: chatgpt, claude, grok, ollama [$SMOKE_PROVIDER]
+   --provider string, -p string   One of the following: chatgpt, claude, gemini, grok, ollama [$SMOKE_PROVIDER]
    --temperature float, -T float  The temperature value to use with the model (default: 1) [$SMOKE_TEMPERATURE]
 
    Local Configuration
 
    --debug, -D              Enable debug logging. [$SMOKE_DEBUG]
-   --no-git                 Disable the check for a git repository in the project path [$SMOKE_NO_GIT]
+   --no-git                 Disable the check for a git repository in the project path, and the use of repo root as the project path when within a git repository [$SMOKE_NO_GIT]
    --session NAME, -s NAME  The NAME of the session, which will be used to derive the log file and plan file names (default: "session") [$SMOKE_SESSION]
 
    One-shot
@@ -49,6 +49,7 @@ GLOBAL OPTIONS:
    Providers
 
    --anthropic-api-key string  The API key for Anthropic. Required when provider is "claude" [$ANTHROPIC_API_KEY]
+   --google-api-key string     The API key for Google. Required when provider is "gemini" [$GOOGLE_API_KEY]
    --ollama-host string        The base URL for the Ollama API. Used when provider is "ollama" (default: "http://localhost:11434/v1") [$OLLAMA_HOST]
    --openai-api-key string     The API key for OpenAI. Required when provider is "chatgpt" [$OPENAI_API_KEY]
    --xai-api-key string        The API key for xAI. Required when provider is "grok" [$XAI_API_KEY]
@@ -57,7 +58,7 @@ GLOBAL OPTIONS:
 ### Example invocation
 
 ```bash
-smoke -D -p chatgpt -m 5.4 ~/projects/example
+smoke -p gemini -m neon ~/projects/example
 ```
 
 ### Example config file

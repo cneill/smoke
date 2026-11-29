@@ -88,7 +88,7 @@ func localConfigFlags() []cli.Flag {
 		},
 		&cli.BoolFlag{
 			Name:     FlagNoGit,
-			Usage:    "Disable the check for a git repository in the project path",
+			Usage:    "Disable the check for a git repository in the project path, and the use of repo root as the project path when within a git repository",
 			Category: category,
 			Sources:  cli.EnvVars(EnvNoGit),
 			Value:    false,

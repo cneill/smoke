@@ -2,11 +2,16 @@ package smoke
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/cneill/smoke/pkg/plan"
 )
 
 func (s *Smoke) StartNewPlan() error {
+	return s.startPlan("")
+}
+
+func (s *Smoke) startPlan(planID string) error {
 	if s.planStore == nil {
 		store, err := plan.NewStore(s.projectPath)
 		if err != nil {
@@ -16,7 +21,7 @@ func (s *Smoke) StartNewPlan() error {
 		s.planStore = store
 	}
 
-	manager, metadata, err := s.planStore.NewLazyManager(s.mainSessionName)
+	manager, metadata, err := s.planStore.NewLazyManager(s.mainSessionName, planID)
 	if err != nil {
 		return fmt.Errorf("failed to create fresh plan manager: %w", err)
 	}
@@ -65,6 +70,8 @@ func (s *Smoke) PlanManager() *plan.Manager {
 func (s *Smoke) setActivePlan(manager *plan.Manager, metadata plan.Metadata) {
 	s.planManager = manager
 	s.activePlan = metadata
+
+	slog.Info("active plan set", "plan_id", metadata.PlanID)
 
 	if session := s.getMainSession(); session != nil && session.Tools != nil {
 		session.Tools.SetPlanManager(manager)

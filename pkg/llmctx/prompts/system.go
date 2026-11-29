@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/cneill/smoke/pkg/commands/handlers/rank"
@@ -24,6 +25,7 @@ func SystemPreset() Preset {
 			},
 			SectionBackground: {
 				Pf("The current time and date is %s.", time.Now().Format(time.RFC1123)),
+				Pf("The current platform is %s/%s (OS/architecture).", runtime.GOOS, runtime.GOARCH),
 				P("You are in a directory containing a git repository. All tool calls will occur within this " +
 					"directory, and tool calls with paths should use relative paths. Paths outside will be rejected."),
 				P("If you suspect there are compile errors, use the `gopls_go_diagnostics` if you have access to it. " +
@@ -83,7 +85,7 @@ func PlanningSystemPrompt() *Prompt {
 				"`%s`.", tools.NamePlanAdd),
 			Itemf("When you are in `plan_process`, you will not have access to tools like `%s` that you will "+
 				"need to complete your work. Once the user is happy with your plan, you'll enter `work_process` to "+
-				"implement it.", tools.NameWriteFile),
+				"implement it.", tools.NameEdit),
 		),
 	)
 

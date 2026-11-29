@@ -44,6 +44,7 @@ type Smoke struct {
 	agentsmdCatalog agentsmd.Catalog
 
 	mainSessionName string
+	sessionID       string
 	sessions        map[string]*llms.Session
 	sessionMutex    sync.RWMutex
 
@@ -283,9 +284,16 @@ func (s *Smoke) SetSession(newSession *llms.Session) error {
 
 	// TODO: set different sessions?
 	s.sessionMutex.Lock()
-	defer s.sessionMutex.Unlock()
-
 	s.sessions[s.mainSessionName] = newSession
+	s.sessionMutex.Unlock()
+
+	if s.teaEmitter != nil && newSession != nil {
+		usage := newSession.GetUsage()
+
+		go s.teaEmitter(UsageUpdateMessage{
+			ContextWindowTokens: usage.CurrentContextWindowTokens,
+		})
+	}
 
 	return nil
 }

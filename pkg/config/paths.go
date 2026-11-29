@@ -41,3 +41,12 @@ func GetPlansDirPath() (string, error) {
 
 	return filepath.Join(configDir, "plans"), nil
 }
+
+func GetLogsDirPath() (string, error) {
+	configDir, err := GetConfigDirPath()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(configDir, "logs"), nil
+}
