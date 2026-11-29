@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/cneill/smoke/pkg/config"
+	"github.com/cneill/smoke/pkg/fs"
 	"github.com/cneill/smoke/pkg/utils"
 )
 
@@ -198,7 +199,7 @@ func (s *Store) WriteMetadata(metadata Metadata) error {
 	data = append(data, '\n')
 	path := s.Bucket.PlanMetadataPath(metadata.PlanID)
 
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := fs.AtomicWrite(path, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write plan metadata %q: %w", path, err)
 	}
 

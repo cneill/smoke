@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	smokefs "github.com/cneill/smoke/pkg/fs"
 )
 
 type Manager struct {
@@ -457,7 +459,7 @@ func (m *Manager) writeMetadata() error {
 
 	data = append(data, '\n')
 
-	if err := os.WriteFile(m.metadata.metadataPath, data, 0o644); err != nil {
+	if err := smokefs.AtomicWrite(m.metadata.metadataPath, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write plan metadata %q: %w", m.metadata.metadataPath, err)
 	}
 

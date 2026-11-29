@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"strconv"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 
 	"github.com/cneill/smoke/internal/uimsg"
 	"github.com/cneill/smoke/pkg/commands"
+	"github.com/cneill/smoke/pkg/fs"
 	"github.com/cneill/smoke/pkg/llms"
 )
 
@@ -49,7 +49,7 @@ func (s *Save) Run(_ context.Context, msg commands.PromptMessage, session *llms.
 
 	slog.Debug("saving session to file", "path", path, "num_messages", len(session.Messages))
 
-	if err := os.WriteFile(path, sessionBytes, 0o644); err != nil {
+	if err := fs.AtomicWrite(path, sessionBytes, 0o644); err != nil {
 		return nil, fmt.Errorf("failed to save session to file %q: %w", path, err)
 	}
 
