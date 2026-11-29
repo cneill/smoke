@@ -208,3 +208,22 @@ func TestSetSessionEmitsUsageUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupPlanManagerUsesSessionIDAndStartNewPlanGeneratesFreshID(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	const sessionID = "20261128T220000-main-deadbeef"
+
+	smokeInstance := &Smoke{
+		projectPath:     t.TempDir(),
+		mainSessionName: "main",
+		sessionID:       sessionID,
+	}
+
+	require.NoError(t, smokeInstance.setupPlanManager())
+	assert.Equal(t, sessionID, smokeInstance.CurrentPlan().PlanID)
+
+	require.NoError(t, smokeInstance.StartNewPlan())
+	assert.NotEmpty(t, smokeInstance.CurrentPlan().PlanID)
+	assert.NotEqual(t, sessionID, smokeInstance.CurrentPlan().PlanID)
+}

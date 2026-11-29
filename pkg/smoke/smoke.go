@@ -44,6 +44,7 @@ type Smoke struct {
 	agentsmdCatalog agentsmd.Catalog
 
 	mainSessionName string
+	sessionID       string
 	sessions        map[string]*llms.Session
 	sessionMutex    sync.RWMutex
 

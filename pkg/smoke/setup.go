@@ -82,7 +82,7 @@ func (s *Smoke) setupPlanManager() error {
 
 	s.planStore = store
 
-	if err := s.StartNewPlan(); err != nil {
+	if err := s.startPlan(s.sessionID); err != nil {
 		return fmt.Errorf("failed to start fresh plan: %w", err)
 	}
 

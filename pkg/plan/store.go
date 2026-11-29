@@ -1,8 +1,6 @@
 package plan
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,64 +8,15 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/cneill/smoke/pkg/config"
 	"github.com/cneill/smoke/pkg/fs"
-	"github.com/cneill/smoke/pkg/utils"
 )
 
-const metadataVersion = 1
-
-// ProjectBucket is the directory where a set of plans belonging to a specific project repository path live.
-type ProjectBucket struct {
-	ProjectPath string
-	PlansDir    string
-}
-
-func NewProjectBucket(plansDir, projectPath string) (ProjectBucket, error) {
-	if !filepath.IsAbs(projectPath) {
-		return ProjectBucket{}, fmt.Errorf("non-absolute project path %q", projectPath)
-	}
-
-	projectPath = filepath.Clean(projectPath)
-
-	p := ProjectBucket{
-		ProjectPath: projectPath,
-		PlansDir:    plansDir,
-	}
-
-	return p, nil
-}
-
-func (p ProjectBucket) Slug() string {
-	return cleanName(filepath.Base(p.ProjectPath))
-}
-
-func (p ProjectBucket) Hash() string {
-	sum := sha256.Sum256([]byte(p.ProjectPath))
-	return hex.EncodeToString(sum[:])[:12]
-}
-
-func (p ProjectBucket) Name() string {
-	return p.Slug() + "-" + p.Hash()
-}
-
-func (p ProjectBucket) Path() string {
-	return filepath.Join(p.PlansDir, p.Name())
-}
-
-func (p ProjectBucket) PlanMetadataPath(planID string) string {
-	return filepath.Join(p.Path(), planID+".meta.json")
-}
-
-func (p ProjectBucket) PlanLogPath(planID string) string {
-	return filepath.Join(p.Path(), planID+".jsonl")
-}
-
-type Store struct {
-	Bucket ProjectBucket
-}
+const (
+	metadataVersion = 1
+	metadataSuffix  = ".meta.json"
+)
 
 type Metadata struct {
 	metadataPath string `json:"-"`
@@ -86,7 +35,23 @@ type Metadata struct {
 }
 
 func (m Metadata) FilePath() string {
-	return filepath.Join(m.LogPath, m.PlanID+".meta.json")
+	return filepath.Join(m.LogPath, m.PlanID+metadataSuffix)
+}
+
+func (m Metadata) SortTime() time.Time {
+	if !m.LastUsedAt.IsZero() {
+		return m.LastUsedAt
+	}
+
+	return m.CreatedAt
+}
+
+func (m Metadata) DisplayName() string {
+	return fmt.Sprintf("%s (%s, %s)", m.PlanID, m.SessionName, m.SortTime().UTC().Format(time.DateTime))
+}
+
+type Store struct {
+	Bucket fs.ProjectBucket
 }
 
 func NewStore(projectPath string) (*Store, error) {
@@ -95,7 +60,7 @@ func NewStore(projectPath string) (*Store, error) {
 		return nil, fmt.Errorf("failed to get plans directory: %w", err)
 	}
 
-	bucket, err := NewProjectBucket(plansDir, projectPath)
+	bucket, err := fs.NewProjectBucket(plansDir, projectPath)
 	if err != nil {
 		return nil, fmt.Errorf("project plan directory error: %w", err)
 	}
@@ -105,8 +70,11 @@ func NewStore(projectPath string) (*Store, error) {
 	}, nil
 }
 
-func (s *Store) NewLazyManager(sessionName string) (*Manager, Metadata, error) {
-	planID := newPlanID(sessionName)
+func (s *Store) NewLazyManager(sessionName, planID string) (*Manager, Metadata, error) {
+	if planID == "" {
+		planID = fs.NewSessionID(sessionName)
+	}
+
 	metadata := s.newMetadata(sessionName, planID)
 
 	manager, err := LazyManagerFromMetadata(metadata)
@@ -171,7 +139,7 @@ func (s *Store) List() ([]Metadata, error) {
 }
 
 func (s *Store) ReadMetadata(planID string) (Metadata, error) {
-	path := s.Bucket.PlanMetadataPath(planID)
+	path := s.Bucket.FilePath(planID + metadataSuffix)
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -197,7 +165,7 @@ func (s *Store) WriteMetadata(metadata Metadata) error {
 	}
 
 	data = append(data, '\n')
-	path := s.Bucket.PlanMetadataPath(metadata.PlanID)
+	path := s.Bucket.FilePath(metadata.PlanID + metadataSuffix)
 
 	if err := fs.AtomicWrite(path, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write plan metadata %q: %w", path, err)
@@ -207,7 +175,7 @@ func (s *Store) WriteMetadata(metadata Metadata) error {
 }
 
 func (s *Store) metadataFromEntry(entry os.DirEntry) (Metadata, bool, error) {
-	if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
+	if entry.IsDir() || !strings.HasSuffix(entry.Name(), metadataSuffix) {
 		return Metadata{}, false, nil
 	}
 
@@ -232,23 +200,11 @@ func (s *Store) metadataFromEntry(entry os.DirEntry) (Metadata, bool, error) {
 	return metadata, true, nil
 }
 
-func (m Metadata) SortTime() time.Time {
-	if !m.LastUsedAt.IsZero() {
-		return m.LastUsedAt
-	}
-
-	return m.CreatedAt
-}
-
-func (m Metadata) DisplayName() string {
-	return fmt.Sprintf("%s (%s, %s)", m.PlanID, m.SessionName, m.SortTime().UTC().Format(time.DateTime))
-}
-
 func (s *Store) newMetadata(sessionName, planID string) Metadata {
 	now := time.Now().UTC()
 
 	return Metadata{
-		metadataPath: s.Bucket.PlanMetadataPath(planID),
+		metadataPath: s.Bucket.FilePath(planID + metadataSuffix),
 		Version:      metadataVersion,
 		ProjectPath:  s.Bucket.ProjectPath,
 		ProjectSlug:  s.Bucket.Slug(),
@@ -257,31 +213,8 @@ func (s *Store) newMetadata(sessionName, planID string) Metadata {
 		BucketPath:   s.Bucket.Path(),
 		SessionName:  sessionName,
 		PlanID:       planID,
-		LogPath:      s.Bucket.PlanLogPath(planID),
+		LogPath:      s.Bucket.FilePath(planID + ".jsonl"),
 		CreatedAt:    now,
 		LastUsedAt:   now,
 	}
-}
-
-func cleanName(input string) string {
-	var sb strings.Builder
-
-	for _, r := range strings.ToLower(input) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			sb.WriteRune(r)
-		} else {
-			sb.WriteRune('_')
-		}
-	}
-
-	trimmed := strings.TrimRight(sb.String(), "_")
-
-	return strings.ToLower(trimmed)
-}
-
-func newPlanID(sessionName string) string {
-	timeStamp := time.Now().UTC().Format("20060102T150405")
-	sessionSlug := cleanName(sessionName)
-
-	return fmt.Sprintf("%s-%s-%s", timeStamp, sessionSlug, utils.RandID(8))
 }

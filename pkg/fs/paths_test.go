@@ -2,9 +2,14 @@ package fs_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/cneill/smoke/pkg/fs"
+	git "github.com/go-git/go-git/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetRelative(t *testing.T) { //nolint:funlen
@@ -161,4 +166,59 @@ func FuzzGetRelative(f *testing.F) {
 			t.Errorf("%q", out)
 		}
 	})
+}
+
+func TestResolveProjectPath(t *testing.T) {
+	t.Parallel()
+
+	repoDir := t.TempDir()
+	_, err := git.PlainInit(repoDir, false)
+	require.NoError(t, err)
+
+	canonicalRepoDir, err := filepath.EvalSymlinks(repoDir)
+	require.NoError(t, err)
+
+	subDir := filepath.Join(repoDir, "pkg", "nested")
+	require.NoError(t, os.MkdirAll(subDir, 0o755))
+
+	canonicalSubDir, err := filepath.EvalSymlinks(subDir)
+	require.NoError(t, err)
+
+	symlinkDir := filepath.Join(t.TempDir(), "repo-link")
+	require.NoError(t, os.Symlink(subDir, symlinkDir))
+
+	nonGitDir := t.TempDir()
+	canonicalNonGitDir, err := filepath.EvalSymlinks(nonGitDir)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		path    string
+		noGit   bool
+		want    string
+		wantErr bool
+	}{
+		{name: "git_repo_root", path: repoDir, want: canonicalRepoDir},
+		{name: "git_subdir_resolves_to_repo_root", path: subDir, want: canonicalRepoDir},
+		{name: "symlink_to_git_subdir_resolves_to_repo_root", path: symlinkDir, want: canonicalRepoDir},
+		{name: "symlink_with_no_git_resolves_symlink_only", path: symlinkDir, noGit: true, want: canonicalSubDir},
+		{name: "non_git_dir_with_no_git", path: nonGitDir, noGit: true, want: canonicalNonGitDir},
+		{name: "non_git_dir_without_no_git_errors", path: nonGitDir, wantErr: true},
+		{name: "non_existent_path_errors", path: filepath.Join(t.TempDir(), "does-not-exist"), noGit: true, wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := fs.ResolveProjectPath(test.path, test.noGit)
+			if test.wantErr {
+				require.Error(t, err)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
 }
