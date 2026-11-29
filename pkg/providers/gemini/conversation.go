@@ -120,13 +120,17 @@ func (c *conversation) sendStream(ctx context.Context) error {
 			continue
 		}
 
-		text, err := accumulator.Handle(event.Data)
+		delta, err := accumulator.Handle(event.Data)
 		if err != nil {
 			return err
 		}
 
-		if text != "" {
-			c.Emit(ctx, llms.EventTextDelta{ID: messageID, Text: text})
+		if delta.text != "" {
+			c.Emit(ctx, llms.EventTextDelta{ID: messageID, Text: delta.text})
+		}
+
+		if delta.reasoning != "" {
+			c.Emit(ctx, llms.EventReasoningDelta{ID: messageID, Text: delta.reasoning})
 		}
 	}
 

@@ -21,6 +21,7 @@ type bubbleContentKind uint8
 const (
 	bubbleContentEmpty bubbleContentKind = iota
 	bubbleContentPlainText
+	bubbleContentStyledText
 	bubbleContentMarkdown
 	bubbleContentStructured
 )
@@ -33,6 +34,10 @@ type BubbleContent struct {
 
 func PlainTextContent(text string) BubbleContent {
 	return BubbleContent{kind: bubbleContentPlainText, text: text}
+}
+
+func StyledTextContent(text string) BubbleContent {
+	return BubbleContent{kind: bubbleContentStyledText, text: text}
 }
 
 func MarkdownContent(text string) BubbleContent {
@@ -77,6 +82,30 @@ func (b Bubble) ContentIsStructured() bool {
 
 func (b Bubble) StructuredContent() *uimsg.HistoryContent {
 	return b.Content.structured
+}
+
+// BubbleForReasoning builds a muted ephemeral bubble for an active reasoning summary.
+func BubbleForReasoning(llmInfo *llms.LLMInfo, text, spinnerFrame string, styles Styles) Bubble {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return Bubble{}
+	}
+
+	title := "Thinking"
+	if llmInfo != nil && (llmInfo.Type != "" || llmInfo.ModelName != "") {
+		title = fmt.Sprintf("%s (%s) thinking", llmInfo.Type, llmInfo.ModelName)
+	}
+
+	if spinnerFrame != "" {
+		title = spinnerFrame + " " + title
+	}
+
+	return Bubble{
+		Style:        styles.ReasoningBubble,
+		TitleText:    title,
+		SubtitleText: "Reasoning summary",
+		Content:      StyledTextContent(trimmed),
+	}
 }
 
 // BubbleForHistoryItem takes any item in the history log and translates it into a Bubble appropriate for rendering.

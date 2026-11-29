@@ -1,0 +1,258 @@
+package history_test
+
+import (
+	"testing"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/cneill/smoke/pkg/llms"
+	"github.com/cneill/smoke/pkg/models/history"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestBubbleForReasoning(t *testing.T) {
+	t.Parallel()
+
+	styles := history.InitStyles(80)
+	llmInfo := &llms.LLMInfo{
+		Type:      llms.LLMTypeClaude,
+		ModelName: "claude-sonnet",
+	}
+
+	tests := []struct {
+		name         string
+		llmInfo      *llms.LLMInfo
+		text         string
+		spinnerFrame string
+		wantEmpty    bool
+		wantTitle    string
+		wantSubtitle string
+		wantText     string
+	}{
+		{
+			name:      "empty text returns empty bubble",
+			llmInfo:   llmInfo,
+			text:      "   \n\t ",
+			wantEmpty: true,
+		},
+		{
+			name:         "with llm info and spinner frame",
+			llmInfo:      llmInfo,
+			text:         "  checking files  ",
+			spinnerFrame: "⠋",
+			wantTitle:    "⠋ claude (claude-sonnet) thinking",
+			wantSubtitle: "Reasoning summary",
+			wantText:     "checking files",
+		},
+		{
+			name:         "without llm info uses fallback title",
+			text:         "planning next step",
+			spinnerFrame: "⠙",
+			wantTitle:    "⠙ Thinking",
+			wantSubtitle: "Reasoning summary",
+			wantText:     "planning next step",
+		},
+		{
+			name:         "without spinner frame omits leading space",
+			text:         "planning next step",
+			wantTitle:    "Thinking",
+			wantSubtitle: "Reasoning summary",
+			wantText:     "planning next step",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			bubble := history.BubbleForReasoning(tt.llmInfo, tt.text, tt.spinnerFrame, styles)
+
+			assert.Equal(t, tt.wantEmpty, bubble.IsEmpty())
+			assert.Equal(t, tt.wantTitle, bubble.TitleText)
+			assert.Equal(t, tt.wantSubtitle, bubble.SubtitleText)
+			assert.Equal(t, tt.wantText, bubble.ContentText())
+		})
+	}
+}
+
+func TestModelReasoningStreamingAndAnimation(t *testing.T) {
+	t.Parallel()
+
+	model, err := history.New(&history.Opts{
+		Width:       80,
+		Height:      24,
+		InitContent: "Welcome banner",
+	})
+	require.NoError(t, err)
+
+	llmInfo := &llms.LLMInfo{
+		Type:      llms.LLMTypeChatGPT,
+		ModelName: "gpt-5",
+	}
+
+	// Whitespace-only reasoning update is ignored and does not start the spinner.
+	model, cmd := model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Text: "   "})
+	assert.Nil(t, cmd)
+	assert.Contains(t, model.View(), "Welcome banner")
+
+	// First non-empty reasoning update displays the reasoning bubble and starts spinner ticks.
+	model, cmd = model.Update(history.ReasoningUpdate{LLMInfo: llmInfo, Text: "Checking package layout"})
+	require.NotNil(t, cmd)
+
+	view := model.View()
+	assert.Contains(t, view, "chatgpt (gpt-5) thinking")
+	assert.Contains(t, view, "Reasoning summary")
+	assert.Contains(t, view, "Checking package layout")
+	assert.NotContains(t, view, "Welcome banner")
+	assert.Empty(t, model.Content(), "ephemeral reasoning must be excluded from Content()")
+
+	// Subsequent reasoning update updates the text without starting a second spinner tick chain.
+	model, nextCmd := model.Update(history.ReasoningUpdate{
+		LLMInfo: llmInfo,
+		Text:    "Checking package layout\n\nFound handler",
+	})
+	assert.Nil(t, nextCmd)
+	assert.Contains(t, model.View(), "Found handler")
+
+	// Delivering the spinner tick advances the animation and schedules another tick while active.
+	tickMsg := cmd()
+	_, isTick := tickMsg.(spinner.TickMsg)
+	require.True(t, isTick)
+
+	beforeTick := model.View()
+	model, tickCmd := model.Update(tickMsg)
+	require.NotNil(t, tickCmd)
+	assert.NotEqual(t, beforeTick, model.View(), "spinner frame should advance on TickMsg")
+
+	// Resizing keeps the active reasoning summary visible.
+	model.Resize(60, 20)
+	assert.Contains(t, model.View(), "Found handler")
+
+	// After clearing reasoning, stale spinner ticks are ignored and return nil.
+	model, clearCmd := model.Update(history.ReasoningClear{})
+	assert.Nil(t, clearCmd)
+	assert.Contains(t, model.View(), "Welcome banner")
+	assert.NotContains(t, model.View(), "Found handler")
+
+	model, staleCmd := model.Update(tickCmd())
+	assert.Nil(t, staleCmd)
+	assert.NotContains(t, model.View(), "Found handler")
+}
+
+type reasoningClearTestCase struct {
+	name              string
+	seedUserMessage   bool
+	clearMsg          tea.Msg
+	wantViewContains  string
+	wantViewExcludes  string
+	wantContentNonNil bool
+}
+
+func reasoningClearTestCases(llmInfo *llms.LLMInfo) []reasoningClearTestCase {
+	return []reasoningClearTestCase{
+		{
+			name:            "replaced by assistant message",
+			seedUserMessage: true,
+			clearMsg: history.ContentUpdate{
+				Message: llms.NewMessage(
+					llms.WithID("assistant-1"),
+					llms.WithRole(llms.RoleAssistant),
+					llms.WithLLMInfo(llmInfo),
+					llms.WithTextContent("Here is the answer."),
+				),
+			},
+			wantViewContains:  "Here is the answer.",
+			wantViewExcludes:  "Reasoning summary",
+			wantContentNonNil: true,
+		},
+		{
+			name:            "replaced by tool call result message",
+			seedUserMessage: true,
+			clearMsg: history.ContentUpdate{
+				Message: llms.NewMessage(
+					llms.WithID("tool-1"),
+					llms.WithRole(llms.RoleTool),
+					llms.WithTextContent("file contents"),
+					llms.WithToolCalls(llms.ToolCall{ID: "call-1", Name: "read_file"}),
+				),
+			},
+			wantViewContains:  "file contents",
+			wantViewExcludes:  "Reasoning summary",
+			wantContentNonNil: true,
+		},
+		{
+			name:             "cleared by empty content refresh restores init content",
+			seedUserMessage:  false,
+			clearMsg:         history.ContentRefresh{Log: nil},
+			wantViewContains: "Init banner",
+			wantViewExcludes: "Reasoning summary",
+		},
+		{
+			name:             "cleared by reasoning clear restores init content when log is empty",
+			seedUserMessage:  false,
+			clearMsg:         history.ReasoningClear{},
+			wantViewContains: "Init banner",
+			wantViewExcludes: "Reasoning summary",
+		},
+		{
+			name:              "cleared by reasoning clear preserves prior log content",
+			seedUserMessage:   true,
+			clearMsg:          history.ReasoningClear{},
+			wantViewContains:  "initial question",
+			wantViewExcludes:  "Reasoning summary",
+			wantContentNonNil: true,
+		},
+	}
+}
+
+func TestModelReasoningClearedByEvents(t *testing.T) {
+	t.Parallel()
+
+	llmInfo := &llms.LLMInfo{
+		Type:      llms.LLMTypeGemini,
+		ModelName: "gemini-2.5-pro",
+	}
+
+	for _, tt := range reasoningClearTestCases(llmInfo) {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			model, err := history.New(&history.Opts{
+				Width:       80,
+				Height:      30,
+				InitContent: "Init banner",
+			})
+			require.NoError(t, err)
+
+			if tt.seedUserMessage {
+				model, _ = model.Update(history.ContentUpdate{
+					Message: llms.NewMessage(
+						llms.WithID("user-1"),
+						llms.WithRole(llms.RoleUser),
+						llms.WithTextContent("initial question"),
+					),
+				})
+			}
+
+			model, cmd := model.Update(history.ReasoningUpdate{
+				LLMInfo: llmInfo,
+				Text:    "Evaluating options",
+			})
+			require.NotNil(t, cmd)
+			require.Contains(t, model.View(), "Evaluating options")
+
+			model, _ = model.Update(tt.clearMsg)
+
+			assert.Contains(t, model.View(), tt.wantViewContains)
+			assert.NotContains(t, model.View(), tt.wantViewExcludes)
+			assert.NotContains(t, model.View(), "Evaluating options")
+
+			if tt.wantContentNonNil {
+				assert.NotEmpty(t, model.Content())
+			} else {
+				assert.Empty(t, model.Content())
+			}
+		})
+	}
+}

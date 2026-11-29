@@ -134,7 +134,7 @@ func (s *Smoke) summarizationLoop( //nolint:cyclop
 					ResetHistory:  true,
 					Message:       "Summarized requested conversation history and updated main session.",
 				})
-			case llms.EventTextDelta:
+			case llms.EventTextDelta, llms.EventReasoningDelta:
 			case llms.EventToolCallResults:
 			case llms.EventToolCallsRequested:
 				if err := runToolCalls(ctx, session, conversation, event.Message); err != nil {

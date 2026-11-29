@@ -42,6 +42,7 @@ func (c *conversation) sendStream(ctx context.Context) error { //nolint:cyclop
 	var (
 		finalResponse    *responses.Response
 		reasoningSummary strings.Builder
+		lastSummaryIndex int64 = -1
 	)
 
 	for stream.Next() {
@@ -52,7 +53,22 @@ func (c *conversation) sendStream(ctx context.Context) error { //nolint:cyclop
 				Text: evt.Delta,
 			})
 		case responses.ResponseReasoningSummaryTextDeltaEvent:
-			reasoningSummary.WriteString(evt.Delta)
+			delta := evt.Delta
+			if delta == "" {
+				continue
+			}
+
+			if lastSummaryIndex >= 0 && evt.SummaryIndex != lastSummaryIndex {
+				delta = "\n\n" + delta
+			}
+
+			lastSummaryIndex = evt.SummaryIndex
+
+			reasoningSummary.WriteString(delta)
+			c.Emit(ctx, llms.EventReasoningDelta{
+				ID:   evt.ItemID,
+				Text: delta,
+			})
 
 		case responses.ResponseCompletedEvent:
 			finalResponse = &evt.Response

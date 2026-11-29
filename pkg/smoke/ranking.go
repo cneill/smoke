@@ -126,7 +126,7 @@ func (s *Smoke) handleRankingBatch( //nolint:cyclop
 
 				request.ResponseChan <- msg
 
-			case llms.EventTextDelta:
+			case llms.EventTextDelta, llms.EventReasoningDelta:
 			case llms.EventToolCallResults:
 			case llms.EventToolCallsRequested:
 				// TODO: handle this if we ever get ranking tools

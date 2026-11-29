@@ -99,7 +99,7 @@ func oneShotLoop( //nolint:cyclop
 				}
 			case llms.EventUsageUpdate:
 				session.UpdateUsage(event.InputTokens, event.OutputTokens)
-			case llms.EventTextDelta, llms.EventToolCallResults:
+			case llms.EventTextDelta, llms.EventReasoningDelta, llms.EventToolCallResults:
 				// Only the final message is printed; these are drained so the conversation keeps moving.
 			}
 		}

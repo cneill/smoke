@@ -16,6 +16,7 @@ type Styles struct {
 	// Session message styles
 	UserBubble      BubbleStyle
 	AssistantBubble BubbleStyle
+	ReasoningBubble BubbleStyle
 	ToolBubble      BubbleStyle
 	SystemBubble    BubbleStyle
 
@@ -90,6 +91,22 @@ func InitStyles(width int) Styles { //nolint:funlen
 			Title:     base.Title.Foreground(lipgloss.Color("#00af00")),
 			Subtitle:  base.Subtitle,
 			Content:   base.Content,
+		},
+		ReasoningBubble: BubbleStyle{
+			Container: base.Container.
+				BorderForeground(lipgloss.Color("#5b6380")),
+			Title: base.Title.
+				Foreground(lipgloss.Color("#9aa5ce")).
+				Bold(false).
+				Italic(true),
+			Subtitle: base.Subtitle.
+				Foreground(lipgloss.Color("#6b7385")),
+			Content: lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#8b95a8")).
+				Italic(true).
+				Border(lipgloss.NormalBorder(), false, false, false, true).
+				BorderForeground(lipgloss.Color("#4a5168")).
+				PaddingLeft(1),
 		},
 		ToolBubble: BubbleStyle{
 			Container: base.Container,

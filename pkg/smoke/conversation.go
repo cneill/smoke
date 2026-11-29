@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/cneill/smoke/internal/uimsg"
 	"github.com/cneill/smoke/pkg/llms"
@@ -15,7 +16,10 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 	// TODO: smoke message type for returning an error tea.Msg to the UI for things that aren't conversation related,
 	// instead of slog.Error()? Channel?
 
-	var pendingMessage *llms.Message
+	var (
+		pendingMessage   *llms.Message
+		reasoningSummary strings.Builder
+	)
 
 	for {
 		select {
@@ -28,8 +32,10 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 
 			switch event := event.(type) {
 			case llms.EventDone:
+				reasoningSummary.Reset()
 				return
 			case llms.EventError:
+				reasoningSummary.Reset()
 				slog.Error("conversation error", "error", event.Err)
 				s.teaEmitter(AssistantResponseMessage{
 					Err: uimsg.ToError(fmt.Errorf("conversation error: %w", event.Err)),
@@ -39,6 +45,8 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 				return
 			case llms.EventFinalMessage:
 				pendingMessage = nil
+
+				reasoningSummary.Reset()
 
 				if err := session.AddMessage(event.Message); err != nil {
 					slog.Error("failed to add assistant message to session", "error", err)
@@ -50,22 +58,12 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 				s.teaEmitter(AssistantResponseMessage{
 					Message: event.Message,
 				})
+			case llms.EventReasoningDelta:
+				s.emitReasoningDelta(&reasoningSummary, event.Text)
 			case llms.EventTextDelta:
-				// TODO: debounce?
-				// TODO: this seems slightly gross to do here...
-				if pendingMessage == nil {
-					pendingMessage = llms.NewMessage(
-						llms.WithRole(llms.RoleAssistant),
-						llms.WithID(event.ID),
-						llms.WithLLMInfo(s.llm.LLMInfo()),
-						llms.WithTextContent(event.Text),
-					)
-				} else {
-					pendingMessage = pendingMessage.Update(
-						llms.WithChunkContent(event.Text),
-					)
-				}
+				reasoningSummary.Reset()
 
+				pendingMessage = s.updatePendingMessage(pendingMessage, event)
 				s.teaEmitter(AssistantUpdatedStreamMessage{
 					Message: pendingMessage,
 				})
@@ -75,6 +73,8 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 				})
 			case llms.EventToolCallsRequested:
 				pendingMessage = nil
+
+				reasoningSummary.Reset()
 
 				if err := runToolCalls(ctx, session, conversation, event.Message); err != nil {
 					slog.Error("failed to run tool calls", "error", err)
@@ -90,6 +90,35 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 			}
 		}
 	}
+}
+
+func (s *Smoke) emitReasoningDelta(buf *strings.Builder, text string) {
+	if text == "" {
+		return
+	}
+
+	buf.WriteString(text)
+	s.teaEmitter(AssistantReasoningMessage{
+		LLMInfo: s.llm.LLMInfo(),
+		Text:    buf.String(),
+	})
+}
+
+func (s *Smoke) updatePendingMessage(pending *llms.Message, event llms.EventTextDelta) *llms.Message {
+	// TODO: debounce?
+	// TODO: this seems slightly gross to do here...
+	if pending == nil {
+		return llms.NewMessage(
+			llms.WithRole(llms.RoleAssistant),
+			llms.WithID(event.ID),
+			llms.WithLLMInfo(s.llm.LLMInfo()),
+			llms.WithTextContent(event.Text),
+		)
+	}
+
+	return pending.Update(
+		llms.WithChunkContent(event.Text),
+	)
 }
 
 // runToolCalls records the assistant's tool call request in the session, executes each requested tool call, records

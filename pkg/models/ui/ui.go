@@ -225,6 +225,8 @@ func (m *Model) handleInputMessage(msg input.Message) tea.Cmd {
 
 	case input.CancelUserMessage:
 		m.smoke.CancelUserMessage(msg.Err)
+
+		cmds = append(cmds, uimsg.MsgToCmd(history.ReasoningClear{}))
 	}
 
 	return tea.Batch(cmds...)
@@ -239,6 +241,11 @@ func (m *Model) handleSmokeMessage(msg smoke.Message) tea.Cmd {
 		cmds = append(cmds, m.handleAssistantResponse(msg))
 	case smoke.AssistantUpdatedStreamMessage:
 		cmds = append(cmds, m.handleAssistantUpdatedStream(msg))
+	case smoke.AssistantReasoningMessage:
+		cmds = append(cmds, uimsg.MsgToCmd(history.ReasoningUpdate{
+			LLMInfo: msg.LLMInfo,
+			Text:    msg.Text,
+		}))
 	case smoke.ToolCallResponseMessage:
 		cmds = append(cmds, m.handleToolCallResponse(msg))
 	case smoke.UsageUpdateMessage, smoke.ModeMessage:

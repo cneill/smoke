@@ -48,7 +48,7 @@ func (r *Renderer) RenderBubble(bubble Bubble) string {
 	header := bubble.Style.Container.Render(strings.Join(headerParts, "\n"))
 
 	fmt.Fprintln(&sb, header)
-	fmt.Fprintln(&sb, r.renderBubbleContent(bubble.Content))
+	fmt.Fprintln(&sb, r.renderBubbleContent(bubble.Content, bubble.Style.Content))
 
 	return sb.String()
 }
@@ -58,7 +58,7 @@ func (r *Renderer) Styles() Styles {
 	return r.styles
 }
 
-func (r *Renderer) renderBubbleContent(content BubbleContent) string {
+func (r *Renderer) renderBubbleContent(content BubbleContent, contentStyle lipgloss.Style) string {
 	contentWidth := r.contentWidth()
 
 	switch content.kind {
@@ -73,6 +73,9 @@ func (r *Renderer) renderBubbleContent(content BubbleContent) string {
 		}
 
 		return rendered
+	case bubbleContentStyledText:
+		wrapWidth := max(contentWidth-contentStyle.GetHorizontalFrameSize(), 1)
+		return contentStyle.Render(wordwrap.String(content.text, wrapWidth))
 	case bubbleContentPlainText:
 		fallthrough
 	default:
