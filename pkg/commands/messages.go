@@ -37,11 +37,12 @@ type HistoryUpdateMessage struct {
 type SessionUpdateMessage struct {
 	MessageType
 
-	PromptMessage PromptMessage
-	Session       *llms.Session
-	ResetHistory  bool
-	ResetPlan     bool
-	Message       string
+	PromptMessage      PromptMessage
+	Session            *llms.Session
+	ResetSystemMessage bool
+	ResetHistory       bool
+	ResetPlan          bool
+	Message            string
 }
 
 // SendSessionMessage is used to send a session to an LLM and get the response asynchronously.

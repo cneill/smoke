@@ -317,7 +317,7 @@ func (m *Model) handleToolCallResponse(response smoke.ToolCallResponseMessage) t
 }
 
 // Handle messages from prompt command handlers.
-func (m *Model) handleCommandMessage(msg commands.Message) tea.Cmd { //nolint:cyclop,funlen
+func (m *Model) handleCommandMessage(msg commands.Message) tea.Cmd { //nolint:cyclop,funlen,gocognit
 	cmds := []tea.Cmd{}
 
 	switch msg := msg.(type) {
@@ -337,6 +337,19 @@ func (m *Model) handleCommandMessage(msg commands.Message) tea.Cmd { //nolint:cy
 		if err := m.smoke.SetSession(msg.Session); err != nil {
 			cmds = append(cmds, updateHistory(fmt.Errorf("failed to update session: %w", err)))
 			break
+		}
+
+		if msg.ResetSystemMessage {
+			system, err := m.smoke.SystemPrompt(msg.Session.GetMode())
+			if err != nil {
+				cmds = append(cmds, updateHistory(fmt.Errorf("failed to refresh system promt: %w", err)))
+				break
+			}
+
+			if err := msg.Session.SetSystemMessage(system); err != nil {
+				cmds = append(cmds, updateHistory(fmt.Errorf("failed to reset system prompt: %w", err)))
+				break
+			}
 		}
 
 		if msg.ResetPlan {

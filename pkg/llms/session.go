@@ -17,11 +17,10 @@ type Usage struct {
 }
 
 type Session struct {
-	Name          string    `json:"name"`
-	CreatedAt     time.Time `json:"created_at"`
-	SystemMessage string    `json:"system_message"`
-	// Should we add the system message to the Messages slice?
-	SystemAsMessage bool         `json:"system_as_message"`
+	Name            string       `json:"name"`
+	CreatedAt       time.Time    `json:"created_at"`
+	SystemMessage   string       `json:"system_message"`
+	SystemAsMessage bool         `json:"system_as_message"` // Should we add the system message to the Messages slice?
 	Messages        []*Message   `json:"messages"`
 	messageMutex    sync.RWMutex `json:"-"`
 
