@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -40,6 +41,15 @@ func (s *Save) Run(_ context.Context, msg commands.PromptMessage, session *llms.
 
 	if len(msg.Args) > 0 {
 		path = msg.Args[0]
+	}
+
+	if !filepath.IsAbs(path) {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to construct absolute path: %w", err)
+		}
+
+		path = absPath
 	}
 
 	sessionBytes, err := json.MarshalIndent(session, "", "  ")
