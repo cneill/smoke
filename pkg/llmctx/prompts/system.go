@@ -85,7 +85,7 @@ func PlanningSystemPrompt() *Prompt {
 				"`%s`.", tools.NamePlanAdd),
 			Itemf("When you are in `plan_process`, you will not have access to tools like `%s` that you will "+
 				"need to complete your work. Once the user is happy with your plan, you'll enter `work_process` to "+
-				"implement it.", tools.NameWriteFile),
+				"implement it.", tools.NameEdit),
 		),
 	)
 

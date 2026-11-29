@@ -26,5 +26,4 @@ const (
 	NameRemovePlan       = "remove_plan"
 	NameReplaceLines     = "replace_lines"
 	NameSummarizeHistory = "summarize_history"
-	NameWriteFile        = "write_file"
 )
