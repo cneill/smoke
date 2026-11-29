@@ -4,7 +4,9 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/tools"
@@ -146,4 +148,63 @@ func TestToolCallResultMessageValidArgsExecutesTool(t *testing.T) {
 	assert.Equal(t, int64(1), calls.Load())
 	assert.Equal(t, "executed", msg.TextContent())
 	assert.Empty(t, msg.Error)
+}
+
+func TestSetSessionEmitsUsageUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name              string
+		inputTokens       int64
+		outputTokens      int64
+		wantContextWindow int64
+	}{
+		{
+			name:              "new session resets context usage to zero",
+			wantContextWindow: 0,
+		},
+		{
+			name:              "loaded session emits existing context usage",
+			inputTokens:       300,
+			outputTokens:      150,
+			wantContextWindow: 450,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager, err := tools.NewManager(&tools.ManagerOpts{
+				ProjectPath: t.TempDir(),
+				SessionName: "test-session",
+			})
+			require.NoError(t, err)
+
+			emitted := make(chan tea.Msg, 1)
+			smokeInstance := &Smoke{
+				mainSessionName: "main",
+				sessions:        map[string]*llms.Session{},
+				teaEmitter: func(msg tea.Msg) {
+					emitted <- msg
+				},
+			}
+
+			newSession := testSession(t, manager)
+			if test.inputTokens > 0 || test.outputTokens > 0 {
+				newSession.UpdateUsage(test.inputTokens, test.outputTokens)
+			}
+
+			require.NoError(t, smokeInstance.SetSession(newSession))
+
+			select {
+			case msg := <-emitted:
+				usageMsg, ok := msg.(UsageUpdateMessage)
+				require.True(t, ok, "expected UsageUpdateMessage, got %T", msg)
+				assert.Equal(t, test.wantContextWindow, usageMsg.ContextWindowTokens)
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for UsageUpdateMessage")
+			}
+		})
+	}
 }
