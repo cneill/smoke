@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
 	"github.com/cneill/smoke/pkg/providers/chatgpt"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v3/shared/constant"
 )
 
 const (
@@ -63,11 +66,27 @@ func (g *Grok) LLMInfo() *llms.LLMInfo {
 func (g *Grok) RequiresSessionSystem() bool { return true }
 
 func (g *Grok) StartConversation(ctx context.Context, session *llms.Session) llms.Conversation {
-	conv, newCtx, err := chatgpt.NewConversation(ctx, g.client, &base.ConversationOpts{
-		Session: session,
-		LLMInfo: g.LLMInfo(),
-		Config:  g.config,
-		Stream:  !g.config.NoStream,
+	conv, newCtx, err := chatgpt.NewConversation(ctx, g.client, &chatgpt.ConversationOpts{
+		ConversationOpts: &base.ConversationOpts{
+			Session: session,
+			LLMInfo: g.LLMInfo(),
+			Config:  g.config,
+			Stream:  !g.config.NoStream,
+		},
+		CustomTools: map[modes.Mode][]responses.ToolUnionParam{
+			modes.ModeResearch: {
+				responses.ToolUnionParam{
+					OfCustom: &responses.CustomToolParam{
+						Type: constant.Custom("x_search"),
+					},
+				},
+				responses.ToolUnionParam{
+					OfCustom: &responses.CustomToolParam{
+						Type: constant.Custom("web_search"),
+					},
+				},
+			},
+		},
 	})
 	if err != nil {
 		// Config was already validated in New(), so this should never happen.

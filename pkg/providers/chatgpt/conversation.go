@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
 	"github.com/cneill/smoke/pkg/tools"
@@ -16,10 +17,17 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
+type ConversationOpts struct {
+	*base.ConversationOpts
+
+	CustomTools map[modes.Mode][]responses.ToolUnionParam
+}
+
 type conversation struct {
 	*base.Conversation
 
-	client openai.Client
+	client      openai.Client
+	customTools map[modes.Mode][]responses.ToolUnionParam
 }
 
 func (c *conversation) sendNoStream(ctx context.Context) error {
@@ -270,6 +278,10 @@ func (c *conversation) responsesTools(sessionTools tools.Tools) []responses.Tool
 			},
 		}
 		responsesTools = append(responsesTools, toolUnion)
+	}
+
+	if customTools, ok := c.customTools[c.Session().GetMode()]; ok {
+		responsesTools = append(responsesTools, customTools...)
 	}
 
 	return responsesTools

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
 	"github.com/cneill/smoke/pkg/tools"
@@ -157,7 +158,7 @@ func (c *conversation) getCreateParams(stream bool) operations.CreateInteraction
 	body := interactions.CreateModelInteraction{
 		Model:  interactions.Model(config.ModelInfo.Model),
 		Input:  new(interactions.NewInteractionsInput(c.sessionSteps(session))),
-		Tools:  c.functionTools(session),
+		Tools:  c.allTools(session),
 		Store:  new(false),
 		Stream: new(stream),
 		GenerationConfig: &interactions.GenerationConfig{
@@ -319,6 +320,20 @@ func toolResultStep(msg *llms.Message, call llms.ToolCall) interactions.Step {
 		IsError: new(msg.Error != ""),
 		Result:  result,
 	})
+}
+
+func (c *conversation) allTools(session *llms.Session) []interactions.Tool {
+	tools := c.functionTools(session)
+
+	if session.GetMode() == modes.ModeResearch {
+		tools = append(tools, interactions.NewTool(interactions.GoogleSearch{
+			SearchTypes: []interactions.GoogleSearchSearchType{
+				interactions.GoogleSearchSearchTypeWebSearch,
+			},
+		}))
+	}
+
+	return tools
 }
 
 func (c *conversation) functionTools(session *llms.Session) []interactions.Tool {
