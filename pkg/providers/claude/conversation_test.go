@@ -228,6 +228,113 @@ func TestGetSessionMessagesReplaysOnlyMatchingServerToolPairs(t *testing.T) {
 	assert.NotNil(t, messages[0].OfAssistant.Content[2].OfText)
 }
 
+func TestDynamicFilteringWebSearchRoundTripAndReplayOrder(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	providerBlocks := contentBlocks(t, `[
+		{"type":"server_tool_use","id":"srv_code","name":"code_execution","input":{"code":"search()"}},
+		{
+			"type":"server_tool_use","id":"srv_web_1","name":"web_search","input":{"query":"golang"},
+			"caller":{"type":"code_execution_20260120","tool_id":"srv_code"}
+		},
+		{
+			"type":"web_search_tool_result","tool_use_id":"srv_web_1",
+			"content":[{"type":"web_search_result","url":"https://go.dev","title":"Go","encrypted_content":"enc"}]
+		},
+		{
+			"type":"server_tool_use","id":"srv_web_2","name":"web_fetch","input":{"url":"https://go.dev"},
+			"caller":{"type":"code_execution_20260120","tool_id":"srv_code"}
+		},
+		{
+			"type":"web_fetch_tool_result","tool_use_id":"srv_web_2",
+			"content":{
+				"type":"web_fetch_result","url":"https://go.dev","retrieved_at":"2026-01-01T00:00:00Z",
+				"content":{"type":"document","title":"Go","source":{"type":"text","media_type":"text/plain","data":"body"}}
+			}
+		},
+		{
+			"type":"code_execution_tool_result","tool_use_id":"srv_code",
+			"content":{"type":"code_execution_result","stdout":"done","stderr":"","return_code":0,"content":[]}
+		},
+		{"type":"text","text":"All done."}
+	]`)
+
+	event := handleResponseEvent(t, conv, "msg_1", providerBlocks)
+	final, ok := event.(llms.EventFinalMessage)
+	require.True(t, ok)
+
+	msg := final.Message
+	require.Len(t, msg.Blocks, 4)
+	require.NotNil(t, msg.Blocks[0].ServerTool)
+	assert.Equal(t, "srv_code", msg.Blocks[0].ServerTool.ID)
+	require.NotNil(t, msg.Blocks[0].ServerTool.Detail.Anthropic)
+	assert.NotEmpty(t, msg.Blocks[0].ServerTool.Detail.Anthropic.Use)
+	assert.NotEmpty(t, msg.Blocks[0].ServerTool.Detail.Anthropic.Result)
+
+	conv.Session().Messages = []*llms.Message{msg}
+	messages := conv.getSessionMessages(conv.Session())
+	require.Len(t, messages, 1)
+	require.NotNil(t, messages[0].OfAssistant)
+
+	content := messages[0].OfAssistant.Content
+	require.Len(t, content, 7)
+	require.NotNil(t, content[0].OfServerToolUse)
+	assert.Equal(t, "srv_code", content[0].OfServerToolUse.ID)
+	require.NotNil(t, content[1].OfServerToolUse)
+	assert.Equal(t, "srv_web_1", content[1].OfServerToolUse.ID)
+	require.NotNil(t, content[2].OfWebSearchToolResult)
+	assert.Equal(t, "srv_web_1", content[2].OfWebSearchToolResult.ToolUseID)
+	require.NotNil(t, content[3].OfServerToolUse)
+	assert.Equal(t, "srv_web_2", content[3].OfServerToolUse.ID)
+	require.NotNil(t, content[4].OfWebFetchToolResult)
+	assert.Equal(t, "srv_web_2", content[4].OfWebFetchToolResult.ToolUseID)
+	require.NotNil(t, content[5].OfCodeExecutionToolResult)
+	assert.Equal(t, "srv_code", content[5].OfCodeExecutionToolResult.ToolUseID)
+	require.NotNil(t, content[6].OfText)
+	assert.Equal(t, "All done.", content[6].OfText.Text)
+}
+
+func TestGetSessionMessagesSkipsOrphanedNestedServerTool(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	parentUse := json.RawMessage(`{"type":"server_tool_use","id":"srv_code","name":"code_execution","input":{"code":"x"}}`)
+	childUse := json.RawMessage(
+		`{"type":"server_tool_use","id":"srv_web","name":"web_search","input":{"query":"smoke"},` +
+			`"caller":{"type":"code_execution_20260120","tool_id":"srv_code"}}`,
+	)
+	childResult := json.RawMessage(
+		`{"type":"web_search_tool_result","tool_use_id":"srv_web",` +
+			`"content":[{"type":"web_search_result","url":"https://go.dev","title":"Go","encrypted_content":"enc"}]}`,
+	)
+
+	conv.Session().Messages = []*llms.Message{llms.NewMessage(
+		llms.WithRole(llms.RoleAssistant),
+		llms.WithBlocks(
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID: "srv_code", Name: "code_execution", Status: llms.ServerToolStatusCompleted,
+				Detail: llms.ServerToolDetail{
+					Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeClaude, Use: parentUse},
+				},
+			}),
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID: "srv_web", Name: "web_search", Status: llms.ServerToolStatusCompleted,
+				Detail: llms.ServerToolDetail{
+					Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeClaude, Use: childUse, Result: childResult},
+				},
+			}),
+			llms.TextContentBlock("Summary."),
+		),
+	)}
+
+	messages := conv.getSessionMessages(conv.Session())
+	require.Len(t, messages, 1)
+	require.NotNil(t, messages[0].OfAssistant)
+	require.Len(t, messages[0].OfAssistant.Content, 1)
+	assert.NotNil(t, messages[0].OfAssistant.Content[0].OfText)
+}
+
 func TestHandleStreamChunkServerToolsAndCitations(t *testing.T) {
 	t.Parallel()
 

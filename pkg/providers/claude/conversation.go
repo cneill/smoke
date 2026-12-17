@@ -183,7 +183,32 @@ func (c *conversation) handleContentBlockStart(
 		mergeWebFetchResult(&tool, block)
 		state.serverTools[tool.ID] = tool
 		c.Emit(ctx, llms.EventServerToolUpdate{ID: turnID, Tool: tool})
+	default:
+		if toolUseID, fallbackName, rawJSON, ok := genericServerToolResultInfo(block); ok {
+			c.handleGenericServerToolResultStart(ctx, state, turnID, toolUseID, fallbackName, rawJSON)
+		}
 	}
+}
+
+func (c *conversation) handleGenericServerToolResultStart(
+	ctx context.Context,
+	state *streamState,
+	turnID string,
+	toolUseID string,
+	fallbackName anthropic.ServerToolUseBlockName,
+	rawJSON string,
+) {
+	tool, ok := state.serverTools[toolUseID]
+	if !ok {
+		tool = llms.ServerToolBlock{
+			ID:   toolUseID,
+			Name: string(fallbackName),
+		}
+	}
+
+	mergeGenericServerToolResult(&tool, rawJSON)
+	state.serverTools[tool.ID] = tool
+	c.Emit(ctx, llms.EventServerToolUpdate{ID: turnID, Tool: tool})
 }
 
 func (c *conversation) handleContentBlockDelta(
@@ -301,8 +326,13 @@ func (c *conversation) getSessionMessages(session *llms.Session) []anthropic.Mes
 
 func (c *conversation) assistantBlocksToProvider(blocks llms.Blocks) []anthropic.ContentBlockParamUnion {
 	contentBlocks := []anthropic.ContentBlockParamUnion{}
+	serverToolReplay := newServerToolReplayState()
 
 	for _, block := range blocks {
+		if block.Type() != llms.BlockTypeServerTool {
+			contentBlocks = serverToolReplay.flush(contentBlocks)
+		}
+
 		switch block.Type() { //nolint:exhaustive
 		case llms.BlockTypeText:
 			if strings.TrimSpace(block.Text.Text) != "" {
@@ -319,11 +349,11 @@ func (c *conversation) assistantBlocksToProvider(blocks llms.Blocks) []anthropic
 				continue
 			}
 
-			contentBlocks = append(contentBlocks, serverToolReplayParams(block.ServerTool.Detail.Anthropic)...)
+			contentBlocks = serverToolReplay.appendServerTool(contentBlocks, block.ServerTool.Detail.Anthropic)
 		}
 	}
 
-	return contentBlocks
+	return serverToolReplay.flush(contentBlocks)
 }
 
 func reasoningBlockToProvider(reasoning *llms.ReasoningBlock) (anthropic.ContentBlockParamUnion, bool) {
@@ -490,7 +520,13 @@ func (c *conversation) providerBlocksToGeneric(providerBlocks []anthropic.Conten
 		case anthropic.ToolUseBlock:
 			calls := c.providerToolCallsToGeneric(block)
 			blocks = append(blocks, llms.ToolContentBlock(calls[0]))
-		case anthropic.ServerToolUseBlock, anthropic.WebSearchToolResultBlock, anthropic.WebFetchToolResultBlock:
+		case anthropic.ServerToolUseBlock,
+			anthropic.WebSearchToolResultBlock,
+			anthropic.WebFetchToolResultBlock,
+			anthropic.CodeExecutionToolResultBlock,
+			anthropic.BashCodeExecutionToolResultBlock,
+			anthropic.TextEditorCodeExecutionToolResultBlock,
+			anthropic.ToolSearchToolResultBlock:
 			blocks = appendServerToolBlock(blocks, serverToolIdx, providerBlock)
 		case anthropic.ThinkingBlock:
 			blocks = append(blocks, thinkingBlockFromProvider(block))
@@ -520,6 +556,12 @@ func appendServerToolBlock(
 	case anthropic.WebFetchToolResultBlock:
 		if targetIdx, ok := serverToolIdx[block.ToolUseID]; ok {
 			mergeWebFetchResult(blocks[targetIdx].ServerTool, block)
+		}
+	default:
+		if toolUseID, _, rawJSON, ok := genericServerToolResultInfo(block); ok {
+			if targetIdx, found := serverToolIdx[toolUseID]; found {
+				mergeGenericServerToolResult(blocks[targetIdx].ServerTool, rawJSON)
+			}
 		}
 	}
 
