@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
@@ -266,7 +266,6 @@ func (c *conversation) getMessageNewParams() anthropic.MessageNewParams {
 			{Text: session.SystemMessage},
 		},
 		Tools:        c.newMessageTools(session),
-		Temperature:  anthropic.Float(config.Temperature),
 		CacheControl: anthropic.NewCacheControlEphemeralParam(),
 		OutputConfig: anthropic.OutputConfigParam{
 			Effort: anthropic.OutputConfigEffort(c.Config().Effort), // "low", "medium", "high", "xhigh", "max"
@@ -444,20 +443,17 @@ func (c *conversation) genericToolResponseMessageToProvider(msg *llms.Message) a
 		}
 	}
 
-	return anthropic.MessageParam{
-		Role: anthropic.MessageParamRoleUser,
-		Content: []anthropic.ContentBlockParamUnion{
-			{
-				OfToolResult: &anthropic.ToolResultBlockParam{
-					ToolUseID: toolCalls[0].ID,
-					IsError:   anthropic.Bool(msg.Error != ""),
-					Content: []anthropic.ToolResultBlockParamContentUnion{
-						toolContent,
-					},
+	return anthropic.NewUserMessage(
+		anthropic.ContentBlockParamUnion{
+			OfToolResult: &anthropic.ToolResultBlockParam{
+				ToolUseID: toolCalls[0].ID,
+				IsError:   anthropic.Bool(msg.Error != ""),
+				Content: []anthropic.ToolResultBlockParamContentUnion{
+					toolContent,
 				},
 			},
 		},
-	}
+	)
 }
 
 func (c *conversation) handleResponse(ctx context.Context, id string, providerBlocks []anthropic.ContentBlockUnion) error {

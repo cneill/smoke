@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/utils"
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 	"google.golang.org/genai/interactions/models/interactions"
 )
 
@@ -82,7 +82,19 @@ var chatGPT = llms.ModelInfos{ //nolint:gochecknoglobals
 	{
 		Provider:            llms.LLMTypeChatGPT,
 		Model:               openai.ChatModelGPT6Astra,
-		Aliases:             []string{"astra", "6", "6-astra"},
+		Aliases:             []string{"6-astra"},
+		ContextWindowTokens: 1_050_000,
+	},
+	{
+		Provider:            llms.LLMTypeChatGPT,
+		Model:               openai.ChatModelGPT6_2Astra,
+		Aliases:             []string{"astra6.2", "6.2-astra"},
+		ContextWindowTokens: 1_050_000,
+	},
+	{
+		Provider:            llms.LLMTypeChatGPT,
+		Model:               openai.ChatModelGPT6_3Astra,
+		Aliases:             []string{"astra", "astra6.3", "6.3-astra"},
 		ContextWindowTokens: 1_050_000,
 	},
 	{
@@ -106,7 +118,13 @@ var chatGPT = llms.ModelInfos{ //nolint:gochecknoglobals
 	{
 		Provider:            llms.LLMTypeChatGPT,
 		Model:               openai.ChatModelGPT6_1Sol,
-		Aliases:             []string{"sol", "6.1-sol"},
+		Aliases:             []string{"6.1-sol"},
+		ContextWindowTokens: 1_050_000,
+	},
+	{
+		Provider:            llms.LLMTypeChatGPT,
+		Model:               openai.ChatModelGPT6_2Sol,
+		Aliases:             []string{"sol", "6.2-sol"},
 		ContextWindowTokens: 1_050_000,
 	},
 }
@@ -114,8 +132,14 @@ var chatGPT = llms.ModelInfos{ //nolint:gochecknoglobals
 var claude = llms.ModelInfos{ //nolint:gochecknoglobals
 	{
 		Provider:            llms.LLMTypeClaude,
+		Model:               anthropic.ModelClaudeFable5_2,
+		Aliases:             []string{"fable", "fable5.2", "f5.2"},
+		ContextWindowTokens: 1_000_000,
+	},
+	{
+		Provider:            llms.LLMTypeClaude,
 		Model:               anthropic.ModelClaudeFable5_1,
-		Aliases:             []string{"fable", "fable5.1", "f5.1"},
+		Aliases:             []string{"fable5.1", "f5.1"},
 		ContextWindowTokens: 1_000_000,
 	},
 	{
@@ -134,6 +158,18 @@ var claude = llms.ModelInfos{ //nolint:gochecknoglobals
 		Provider:            llms.LLMTypeClaude,
 		Model:               anthropic.ModelClaudeHaiku5_5,
 		Aliases:             []string{"haiku", "haiku5.5", "h55"},
+		ContextWindowTokens: 1_000_000,
+	},
+	{
+		Provider:            llms.LLMTypeClaude,
+		Model:               anthropic.ModelClaudeMythos5_1,
+		Aliases:             []string{"mythos", "mythos5.1", "m5.1"},
+		ContextWindowTokens: 1_000_000,
+	},
+	{
+		Provider:            llms.LLMTypeClaude,
+		Model:               anthropic.ModelClaudeMythos5,
+		Aliases:             []string{"mythos5", "m5"},
 		ContextWindowTokens: 1_000_000,
 	},
 	{
@@ -165,12 +201,6 @@ var claude = llms.ModelInfos{ //nolint:gochecknoglobals
 		Model:               anthropic.ModelClaudeOpus4_6,
 		Aliases:             []string{"opus4.6", "o46"},
 		ContextWindowTokens: 1_000_000,
-	},
-	{
-		Provider:            llms.LLMTypeClaude,
-		Model:               anthropic.ModelClaudeOpus4_5,
-		Aliases:             []string{"opus4.5", "o45"},
-		ContextWindowTokens: 200_000,
 	},
 	{
 		Provider:            llms.LLMTypeClaude,
