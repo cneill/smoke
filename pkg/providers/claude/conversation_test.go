@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
@@ -84,13 +84,14 @@ func TestGetSessionMessagesReplaysCompatibleReasoningInOrder(t *testing.T) {
 
 	messages := conv.getSessionMessages(conv.Session())
 	require.Len(t, messages, 1)
-	require.Len(t, messages[0].Content, 4)
-	assert.NotNil(t, messages[0].Content[0].OfThinking)
-	assert.Equal(t, "signature", messages[0].Content[0].OfThinking.Signature)
-	assert.NotNil(t, messages[0].Content[1].OfText)
-	assert.NotNil(t, messages[0].Content[2].OfToolUse)
-	assert.NotNil(t, messages[0].Content[3].OfRedactedThinking)
-	assert.Equal(t, "redacted", messages[0].Content[3].OfRedactedThinking.Data)
+	require.NotNil(t, messages[0].OfAssistant)
+	require.Len(t, messages[0].OfAssistant.Content, 4)
+	assert.NotNil(t, messages[0].OfAssistant.Content[0].OfThinking)
+	assert.Equal(t, "signature", messages[0].OfAssistant.Content[0].OfThinking.Signature)
+	assert.NotNil(t, messages[0].OfAssistant.Content[1].OfText)
+	assert.NotNil(t, messages[0].OfAssistant.Content[2].OfToolUse)
+	assert.NotNil(t, messages[0].OfAssistant.Content[3].OfRedactedThinking)
+	assert.Equal(t, "redacted", messages[0].OfAssistant.Content[3].OfRedactedThinking.Data)
 }
 
 func TestProviderToolCallInvalidArgsIsRecordedWithoutResponseError(t *testing.T) {
@@ -220,10 +221,11 @@ func TestGetSessionMessagesReplaysOnlyMatchingServerToolPairs(t *testing.T) {
 
 	messages := conv.getSessionMessages(conv.Session())
 	require.Len(t, messages, 1)
-	require.Len(t, messages[0].Content, 3)
-	assert.NotNil(t, messages[0].Content[0].OfServerToolUse)
-	assert.NotNil(t, messages[0].Content[1].OfWebSearchToolResult)
-	assert.NotNil(t, messages[0].Content[2].OfText)
+	require.NotNil(t, messages[0].OfAssistant)
+	require.Len(t, messages[0].OfAssistant.Content, 3)
+	assert.NotNil(t, messages[0].OfAssistant.Content[0].OfServerToolUse)
+	assert.NotNil(t, messages[0].OfAssistant.Content[1].OfWebSearchToolResult)
+	assert.NotNil(t, messages[0].OfAssistant.Content[2].OfText)
 }
 
 func TestHandleStreamChunkServerToolsAndCitations(t *testing.T) {

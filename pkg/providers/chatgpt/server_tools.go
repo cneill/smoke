@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/cneill/smoke/pkg/llms"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 const webSearchToolName = "web_search"

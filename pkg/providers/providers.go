@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/utils"
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 	"google.golang.org/genai/interactions/models/interactions"
 )
 
