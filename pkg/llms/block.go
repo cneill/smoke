@@ -3,6 +3,7 @@ package llms
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/cneill/smoke/pkg/utils"
 )
@@ -10,16 +11,91 @@ import (
 type BlockType string
 
 const (
-	BlockTypeUnknown   BlockType = ""
-	BlockTypeText      BlockType = "text"
-	BlockTypeImage     BlockType = "image"
-	BlockTypeToolCall  BlockType = "tool_call"
-	BlockTypeReasoning BlockType = "reasoning"
+	BlockTypeUnknown    BlockType = ""
+	BlockTypeText       BlockType = "text"
+	BlockTypeImage      BlockType = "image"
+	BlockTypeToolCall   BlockType = "tool_call"
+	BlockTypeReasoning  BlockType = "reasoning"
+	BlockTypeServerTool BlockType = "server_tool"
 )
 
+type Citation struct {
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+}
+
+func NewCitation(url, title string) (Citation, bool) {
+	trimmedURL := strings.TrimSpace(url)
+	if trimmedURL == "" {
+		return Citation{}, false
+	}
+
+	return Citation{
+		URL:   trimmedURL,
+		Title: strings.TrimSpace(title),
+	}, true
+}
+
+func (c Citation) OK() error {
+	if strings.TrimSpace(c.URL) == "" {
+		return fmt.Errorf("citation missing URL")
+	}
+
+	return nil
+}
+
+type Citations []Citation
+
+// Deduplicated returns a new slice with trimmed URLs/titles, empty URLs dropped, and duplicate URLs merged in
+// first-seen order (filling in a missing title from later duplicates).
+func (c Citations) Deduplicated() Citations {
+	if len(c) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]int, len(c))
+	result := make(Citations, 0, len(c))
+
+	for _, raw := range c {
+		citation, ok := NewCitation(raw.URL, raw.Title)
+		if !ok {
+			continue
+		}
+
+		if idx, exists := seen[citation.URL]; exists {
+			if result[idx].Title == "" && citation.Title != "" {
+				result[idx].Title = citation.Title
+			}
+
+			continue
+		}
+
+		seen[citation.URL] = len(result)
+		result = append(result, citation)
+	}
+
+	if len(result) == 0 {
+		return nil
+	}
+
+	return result
+}
+
 type TextBlock struct {
-	Text  string `json:"text"`
-	Phase string `json:"phase,omitempty"`
+	ID        string    `json:"id,omitempty"`
+	Text      string    `json:"text"`
+	Phase     string    `json:"phase,omitempty"`
+	Citations Citations `json:"citations,omitempty"`
+}
+
+func (t *TextBlock) OK() error {
+	for idx, citation := range t.Citations {
+		if err := citation.OK(); err != nil {
+			return fmt.Errorf("invalid citation at index %d: %w", idx, err)
+		}
+	}
+
+	return nil
 }
 
 type ImageBlock struct {
@@ -137,13 +213,113 @@ func (r ReasoningDetail) Type() ReasoningDetailType {
 	return typ
 }
 
-// TODO: Canonical server-side tool blocks can be added in the future.
+type ServerToolStatus string
+
+const (
+	ServerToolStatusInProgress ServerToolStatus = "in_progress"
+	ServerToolStatusSearching  ServerToolStatus = "searching"
+	ServerToolStatusCompleted  ServerToolStatus = "completed"
+)
+
+type ServerToolAction string
+
+const (
+	ServerToolActionUnknown    ServerToolAction = ""
+	ServerToolActionSearch     ServerToolAction = "search"
+	ServerToolActionOpenPage   ServerToolAction = "open_page"
+	ServerToolActionFindInPage ServerToolAction = "find_in_page"
+)
+
+type ServerToolDetailType string
+
+const (
+	ServerToolDetailTypeUnknown ServerToolDetailType = ""
+	ServerToolDetailTypeOpenAI  ServerToolDetailType = "openai"
+)
+
+type OpenAIServerToolDetail struct {
+	Source LLMType         `json:"source"`
+	Item   json.RawMessage `json:"item"`
+}
+
+func (d *OpenAIServerToolDetail) OK() error {
+	switch d.Source {
+	case LLMTypeChatGPT, LLMTypeGrok, LLMTypeOllama:
+	default:
+		return fmt.Errorf("invalid OpenAI server tool source %q", d.Source)
+	}
+
+	if len(d.Item) == 0 || !json.Valid(d.Item) {
+		return fmt.Errorf("invalid OpenAI server tool item JSON")
+	}
+
+	return nil
+}
+
+type ServerToolDetail struct {
+	OpenAI *OpenAIServerToolDetail `json:"openai,omitempty"`
+}
+
+func (d ServerToolDetail) Type() ServerToolDetailType {
+	if d.OpenAI != nil {
+		return ServerToolDetailTypeOpenAI
+	}
+
+	return ServerToolDetailTypeUnknown
+}
+
+func (d ServerToolDetail) OK() error {
+	switch d.Type() {
+	case ServerToolDetailTypeUnknown:
+		return nil
+	case ServerToolDetailTypeOpenAI:
+		return d.OpenAI.OK()
+	}
+
+	return nil
+}
+
+type ServerToolBlock struct {
+	ID      string           `json:"id"`
+	Name    string           `json:"name"`
+	Status  ServerToolStatus `json:"status,omitempty"`
+	Action  ServerToolAction `json:"action,omitempty"`
+	Queries []string         `json:"queries,omitempty"`
+	URL     string           `json:"url,omitempty"`
+	Pattern string           `json:"pattern,omitempty"`
+	Input   string           `json:"input,omitempty"`
+	Sources Citations        `json:"sources,omitempty"`
+	Detail  ServerToolDetail `json:"detail,omitzero"`
+}
+
+func (s *ServerToolBlock) OK() error {
+	if s.ID == "" {
+		return fmt.Errorf("server tool block missing ID")
+	}
+
+	if s.Name == "" {
+		return fmt.Errorf("server tool block missing name")
+	}
+
+	for idx, citation := range s.Sources {
+		if err := citation.OK(); err != nil {
+			return fmt.Errorf("invalid source citation at index %d: %w", idx, err)
+		}
+	}
+
+	if err := s.Detail.OK(); err != nil {
+		return fmt.Errorf("invalid server tool detail: %w", err)
+	}
+
+	return nil
+}
 
 type Block struct {
-	Text      *TextBlock      `json:"text,omitempty"`
-	Image     *ImageBlock     `json:"image,omitempty"`
-	ToolCall  *ToolCallBlock  `json:"tool_call,omitempty"`
-	Reasoning *ReasoningBlock `json:"reasoning,omitempty"`
+	Text       *TextBlock       `json:"text,omitempty"`
+	Image      *ImageBlock      `json:"image,omitempty"`
+	ToolCall   *ToolCallBlock   `json:"tool_call,omitempty"`
+	Reasoning  *ReasoningBlock  `json:"reasoning,omitempty"`
+	ServerTool *ServerToolBlock `json:"server_tool,omitempty"`
 }
 
 func (b Block) Type() BlockType {
@@ -155,6 +331,7 @@ func (b Block) Type() BlockType {
 		{typ: BlockTypeImage, present: b.Image != nil},
 		{typ: BlockTypeToolCall, present: b.ToolCall != nil},
 		{typ: BlockTypeReasoning, present: b.Reasoning != nil},
+		{typ: BlockTypeServerTool, present: b.ServerTool != nil},
 	}
 
 	typ := BlockTypeUnknown
@@ -175,13 +352,19 @@ func (b Block) Type() BlockType {
 }
 
 func (b Block) OK() error {
-	switch b.Type() { //nolint:exhaustive
+	switch b.Type() {
 	case BlockTypeUnknown:
 		return fmt.Errorf("block must contain exactly one payload")
+	case BlockTypeText:
+		return b.Text.OK()
 	case BlockTypeImage:
 		return b.Image.OK()
+	case BlockTypeToolCall:
+		return nil
 	case BlockTypeReasoning:
 		return b.Reasoning.OK()
+	case BlockTypeServerTool:
+		return b.ServerTool.OK()
 	}
 
 	return nil
@@ -315,6 +498,10 @@ func ToolContentBlock(call ToolCall) Block {
 
 func ReasoningContentBlock(reasoning ReasoningBlock) Block {
 	return Block{Reasoning: &reasoning}.Clone()
+}
+
+func ServerToolContentBlock(tool ServerToolBlock) Block {
+	return Block{ServerTool: &tool}.Clone()
 }
 
 // Cloning uses JSON to preserve nested tool argument and reasoning data.

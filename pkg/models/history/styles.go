@@ -14,11 +14,12 @@ type Styles struct {
 	Command    CommandContentStyles
 
 	// Session message styles
-	UserBubble      BubbleStyle
-	AssistantBubble BubbleStyle
-	ReasoningBubble BubbleStyle
-	ToolBubble      BubbleStyle
-	SystemBubble    BubbleStyle
+	UserBubble       BubbleStyle
+	AssistantBubble  BubbleStyle
+	ReasoningBubble  BubbleStyle
+	ServerToolBubble BubbleStyle
+	ToolBubble       BubbleStyle
+	SystemBubble     BubbleStyle
 
 	// Other message styles
 	CommandBubble     BubbleStyle
@@ -107,6 +108,13 @@ func InitStyles(width int) Styles { //nolint:funlen
 				Border(lipgloss.NormalBorder(), false, false, false, true).
 				BorderForeground(lipgloss.Color("#4a5168")).
 				PaddingLeft(1),
+		},
+		ServerToolBubble: BubbleStyle{
+			Container: base.Container.
+				BorderForeground(lipgloss.Color("#2f7a8f")),
+			Title:    base.Title.Foreground(lipgloss.Color("#5fd7ff")),
+			Subtitle: base.Subtitle,
+			Content:  base.Content,
 		},
 		ToolBubble: BubbleStyle{
 			Container: base.Container,

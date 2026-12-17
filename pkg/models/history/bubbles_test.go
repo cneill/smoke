@@ -43,7 +43,15 @@ func TestBubbleForHistoryItem(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			bubble := history.BubbleForHistoryItem(tt.item, styles)
+			bubbles := history.BubblesForHistoryItem(tt.item, styles)
+			if tt.empty {
+				assert.Empty(t, bubbles)
+
+				return
+			}
+
+			require.Len(t, bubbles, 1)
+			bubble := bubbles[0]
 
 			assert.Equal(t, tt.wantTitle, bubble.TitleText)
 			assert.Equal(t, tt.wantText, bubble.ContentText())
@@ -180,4 +188,134 @@ func TestRendererRenderBubble(t *testing.T) {
 
 	assert.Contains(t, plain, "Plain")
 	assert.Contains(t, plain, "word")
+}
+
+func TestBubblesForAssistantServerToolsAndCitations(t *testing.T) {
+	t.Parallel()
+
+	styles := history.InitStyles(80)
+	llmInfo := &llms.LLMInfo{Type: llms.LLMTypeChatGPT, ModelName: "gpt-5"}
+
+	msg := llms.NewMessage(
+		llms.WithID("resp_1"),
+		llms.WithRole(llms.RoleAssistant),
+		llms.WithLLMInfo(llmInfo),
+		llms.WithBlocks(
+			llms.Block{Text: &llms.TextBlock{ID: "m1", Text: "Checking now."}},
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID:     "ws_1",
+				Name:   "web_search",
+				Status: llms.ServerToolStatusInProgress,
+			}),
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID:     "ws_2",
+				Name:   "x_search",
+				Status: llms.ServerToolStatusCompleted,
+				Input:  `{"query":"smoke"}`,
+			}),
+			llms.Block{Text: &llms.TextBlock{
+				ID:   "m2",
+				Text: "See https://example.com for details.",
+				Citations: []llms.Citation{
+					{URL: "https://example.com", Title: "Example"},
+					{URL: "https://example.com", Title: "Example"},
+				},
+			}},
+		),
+	)
+
+	bubbles := history.BubblesForHistoryItem(msg, styles)
+	require.Len(t, bubbles, 4)
+
+	assert.Equal(t, "🤖 chatgpt (gpt-5)", bubbles[0].TitleText)
+	assert.Equal(t, "Checking now.", bubbles[0].ContentText())
+
+	assert.Equal(t, "🌐 Server tool: web_search", bubbles[1].TitleText)
+	assert.Contains(t, bubbles[1].SubtitleText, "in_progress")
+	assert.Equal(t, "*Running...*", bubbles[1].ContentText())
+
+	assert.Equal(t, "🌐 Server tool: x_search", bubbles[2].TitleText)
+	assert.NotContains(t, bubbles[2].SubtitleText, "completed")
+	assert.Equal(t, "**Query:** `smoke`", bubbles[2].ContentText())
+
+	assert.Equal(t, "🤖 chatgpt (gpt-5)", bubbles[3].TitleText)
+	assert.Contains(t, bubbles[3].ContentText(), "See https://example.com for details.")
+	assert.Contains(t, bubbles[3].ContentText(), "**Sources:**\n- [Example](https://example.com)")
+	assert.Equal(t, 1, strings.Count(bubbles[3].ContentText(), "- [Example](https://example.com)"))
+}
+
+func TestBubblesForAssistantReordersCompletedServerToolsBeforeFinalText(t *testing.T) {
+	t.Parallel()
+
+	styles := history.InitStyles(80)
+	llmInfo := &llms.LLMInfo{Type: llms.LLMTypeGrok, ModelName: "grok-4"}
+	toolBlock := func(id, name string, status llms.ServerToolStatus, query string) llms.Block {
+		return llms.ServerToolContentBlock(llms.ServerToolBlock{
+			ID: id, Name: name, Status: status, Input: `{"query":"` + query + `"}`,
+		})
+	}
+
+	tests := []struct {
+		name         string
+		blocks       []llms.Block
+		wantTitles   []string
+		wantContents []string
+	}{
+		{
+			name: "completed_server_tool_moves_before_final_text",
+			blocks: []llms.Block{
+				{Text: &llms.TextBlock{ID: "m1", Text: "Final answer."}},
+				toolBlock("ct_1", "web_search", llms.ServerToolStatusCompleted, "smoke"),
+			},
+			wantTitles:   []string{"🌐 Server tool: web_search", "🤖 grok (grok-4)"},
+			wantContents: []string{"**Query:** `smoke`", "Final answer."},
+		},
+		{
+			name: "in_progress_server_tool_stays_at_bottom",
+			blocks: []llms.Block{
+				{Text: &llms.TextBlock{ID: "m1", Text: "Final answer."}},
+				toolBlock("ct_1", "web_search", llms.ServerToolStatusInProgress, "smoke"),
+			},
+			wantTitles:   []string{"🤖 grok (grok-4)", "🌐 Server tool: web_search"},
+			wantContents: []string{"Final answer.", "**Query:** `smoke`"},
+		},
+		{
+			name: "interleaved_blocks_preserved_when_moving_trailing_server_tool",
+			blocks: []llms.Block{
+				{Text: &llms.TextBlock{ID: "m1", Text: "Intro."}},
+				toolBlock("ct_1", "web_search", llms.ServerToolStatusCompleted, "first"),
+				{Text: &llms.TextBlock{ID: "m2", Text: "Final answer."}},
+				toolBlock("ct_2", "x_search", llms.ServerToolStatusCompleted, "second"),
+			},
+			wantTitles:   []string{"🤖 grok (grok-4)", "🌐 Server tool: web_search", "🌐 Server tool: x_search", "🤖 grok (grok-4)"},
+			wantContents: []string{"Intro.", "**Query:** `first`", "**Query:** `second`", "Final answer."},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			msg := llms.NewMessage(
+				llms.WithID("resp_1"),
+				llms.WithRole(llms.RoleAssistant),
+				llms.WithLLMInfo(llmInfo),
+				llms.WithBlocks(test.blocks...),
+			)
+
+			bubbles := history.BubblesForHistoryItem(msg, styles)
+			require.Len(t, bubbles, len(test.wantTitles))
+
+			gotTitles := make([]string, len(bubbles))
+			gotContents := make([]string, len(bubbles))
+
+			for idx, bubble := range bubbles {
+				gotTitles[idx] = bubble.TitleText
+				gotContents[idx] = bubble.ContentText()
+			}
+
+			assert.Equal(t, test.wantTitles, gotTitles)
+			assert.Equal(t, test.wantContents, gotContents)
+		})
+	}
 }

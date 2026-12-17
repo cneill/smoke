@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/cneill/smoke/internal/uimsg"
 	"github.com/cneill/smoke/pkg/llms"
@@ -61,15 +62,24 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 					Text:    event.Text,
 				})
 			case llms.EventTextDelta:
-				pendingMessage = s.updatePendingMessage(pendingMessage, event)
-				s.teaEmitter(AssistantUpdatedStreamMessage{
-					Message: pendingMessage,
-				})
+				pendingMessage = s.emitPendingUpdate(pendingMessage, event.ID, llms.WithTextDelta(event.BlockID, event.Text))
+			case llms.EventTextCitation:
+				pendingMessage = s.emitPendingUpdate(pendingMessage, event.ID, llms.WithTextCitation(event.BlockID, event.Citation))
+			case llms.EventServerToolUpdate:
+				pendingMessage = s.emitPendingUpdate(pendingMessage, event.ID, llms.WithServerToolUpdate(event.Tool))
 			case llms.EventToolCallResults:
 				s.teaEmitter(ToolCallResponseMessage{
 					Messages: event.Messages,
 				})
 			case llms.EventToolCallsRequested:
+				// Only flush to history when there are server tools or text; client-tool-only turns should not spawn
+				// an extra "Tool calls:" assistant bubble during live streaming.
+				if event.Message.HasServerTools() || strings.TrimSpace(event.Message.TextContent()) != "" {
+					s.teaEmitter(AssistantUpdatedStreamMessage{
+						Message: event.Message,
+					})
+				}
+
 				pendingMessage = nil
 
 				if err := runToolCalls(ctx, session, conversation, event.Message); err != nil {
@@ -88,21 +98,25 @@ func (s *Smoke) conversationLoop(ctx context.Context, session *llms.Session, con
 	}
 }
 
-func (s *Smoke) updatePendingMessage(pending *llms.Message, event llms.EventTextDelta) *llms.Message {
+func (s *Smoke) emitPendingUpdate(pending *llms.Message, id string, opt llms.MessageOpt) *llms.Message {
 	// TODO: debounce?
 	// TODO: this seems slightly gross to do here...
 	if pending == nil {
-		return llms.NewMessage(
+		pending = llms.NewMessage(
 			llms.WithRole(llms.RoleAssistant),
-			llms.WithID(event.ID),
+			llms.WithID(id),
 			llms.WithLLMInfo(s.llm.LLMInfo()),
-			llms.WithTextContent(event.Text),
+			opt,
 		)
+	} else {
+		pending = pending.Update(opt)
 	}
 
-	return pending.Update(
-		llms.WithChunkContent(event.Text),
-	)
+	s.teaEmitter(AssistantUpdatedStreamMessage{
+		Message: pending,
+	})
+
+	return pending
 }
 
 // runToolCalls records the assistant's tool call request in the session, executes each requested tool call, records

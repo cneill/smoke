@@ -87,6 +87,89 @@ func TestBlockOK(t *testing.T) {
 	}
 }
 
+func TestServerToolAndCitationBlockOK(t *testing.T) {
+	t.Parallel()
+
+	validItem := json.RawMessage(`{"type":"web_search_call","id":"ws_1"}`)
+	serverTool := func(id, name string, detail *llms.OpenAIServerToolDetail) llms.Block {
+		return llms.Block{ServerTool: &llms.ServerToolBlock{ID: id, Name: name, Detail: llms.ServerToolDetail{OpenAI: detail}}}
+	}
+
+	tests := []struct {
+		name    string
+		block   llms.Block
+		wantErr string
+	}{
+		{
+			name:  "text with valid citations",
+			block: llms.Block{Text: &llms.TextBlock{ID: "msg_1", Text: "answer", Citations: []llms.Citation{{URL: "https://example.com", Title: "Ex"}}}},
+		},
+		{
+			name:    "text with empty citation URL",
+			block:   llms.Block{Text: &llms.TextBlock{Text: "answer", Citations: []llms.Citation{{Title: "No URL"}}}},
+			wantErr: "citation missing URL",
+		},
+		{
+			name:  "server tool streaming snapshot without detail",
+			block: llms.ServerToolContentBlock(llms.ServerToolBlock{ID: "ws_1", Name: "web_search", Status: llms.ServerToolStatusInProgress}),
+		},
+		{name: "server tool missing ID", block: serverTool("", "web_search", nil), wantErr: "server tool block missing ID"},
+		{name: "server tool missing name", block: serverTool("ws_1", "", nil), wantErr: "server tool block missing name"},
+		{
+			name:  "server tool valid ChatGPT detail",
+			block: serverTool("ws_1", "web_search", &llms.OpenAIServerToolDetail{Source: llms.LLMTypeChatGPT, Item: validItem}),
+		},
+		{
+			name:  "server tool valid Grok detail",
+			block: serverTool("ct_1", "x_search", &llms.OpenAIServerToolDetail{Source: llms.LLMTypeGrok, Item: validItem}),
+		},
+		{
+			name:  "server tool valid Ollama detail",
+			block: serverTool("ws_1", "web_search", &llms.OpenAIServerToolDetail{Source: llms.LLMTypeOllama, Item: validItem}),
+		},
+		{
+			name:    "server tool missing OpenAI source",
+			block:   serverTool("ws_1", "web_search", &llms.OpenAIServerToolDetail{Item: validItem}),
+			wantErr: "invalid OpenAI server tool source",
+		},
+		{
+			name:    "server tool invalid OpenAI source",
+			block:   serverTool("ws_1", "web_search", &llms.OpenAIServerToolDetail{Source: llms.LLMTypeClaude, Item: validItem}),
+			wantErr: "invalid OpenAI server tool source",
+		},
+		{
+			name:    "server tool invalid OpenAI item JSON",
+			block:   serverTool("ws_1", "web_search", &llms.OpenAIServerToolDetail{Source: llms.LLMTypeChatGPT, Item: json.RawMessage(`{bad`)}),
+			wantErr: "invalid OpenAI server tool item JSON",
+		},
+		{
+			name: "server tool invalid source citation",
+			block: llms.Block{ServerTool: &llms.ServerToolBlock{
+				ID:      "ws_1",
+				Name:    "web_search",
+				Action:  llms.ServerToolActionSearch,
+				Sources: llms.Citations{{Title: "No URL"}},
+			}},
+			wantErr: "invalid source citation at index 0",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := test.block.OK()
+			if test.wantErr == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorContains(t, err, test.wantErr)
+		})
+	}
+}
+
 func TestBlockTypeIsDerivedFromPayload(t *testing.T) {
 	t.Parallel()
 
@@ -100,6 +183,7 @@ func TestBlockTypeIsDerivedFromPayload(t *testing.T) {
 		{name: "image", block: llms.Block{Image: &llms.ImageBlock{}}, want: llms.BlockTypeImage},
 		{name: "tool call", block: llms.Block{ToolCall: &llms.ToolCallBlock{}}, want: llms.BlockTypeToolCall},
 		{name: "reasoning", block: llms.Block{Reasoning: &llms.ReasoningBlock{}}, want: llms.BlockTypeReasoning},
+		{name: "server tool", block: llms.Block{ServerTool: &llms.ServerToolBlock{}}, want: llms.BlockTypeServerTool},
 		{
 			name:  "ambiguous",
 			block: llms.Block{Text: &llms.TextBlock{}, Image: &llms.ImageBlock{}},

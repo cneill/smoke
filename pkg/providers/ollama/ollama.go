@@ -8,13 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
 	"github.com/cneill/smoke/pkg/providers/chatgpt"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
 )
 
 type Ollama struct {
@@ -83,7 +81,6 @@ func (o *Ollama) StartConversation(ctx context.Context, session *llms.Session) l
 			Config:  o.config,
 			Stream:  !o.config.NoStream,
 		},
-		CustomTools: map[modes.Mode][]responses.ToolUnionParam{},
 	})
 	if err != nil {
 		// Config was already validated in New(), so this should never happen.

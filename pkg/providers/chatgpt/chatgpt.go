@@ -55,18 +55,21 @@ func (c *ChatGPT) LLMInfo() *llms.LLMInfo {
 }
 func (c *ChatGPT) RequiresSessionSystem() bool { return true }
 
-// NewConversation constructs a chatgpt conversation using the provided base opts. This allows
-// callers (e.g. the grok provider) to reuse the ChatGPT wire protocol while supplying their own
-// LLMInfo, config, or stream preference. The opts.SendStream and opts.SendNoStream fields are
-// set automatically and must be left nil by the caller.
+// NewConversation constructs a chatgpt conversation using the provided opts. This allows callers (e.g. the grok
+// provider) to reuse the ChatGPT wire protocol while supplying their own LLMInfo, config, or stream preference. The
+// opts.SendStream and opts.SendNoStream fields are set automatically and must be left nil by the caller.
 //
 // The caller is responsible for launching the conversation via go conv.Start(newCtx).
 func NewConversation(ctx context.Context, client openai.Client, opts *ConversationOpts) (llms.Conversation, context.Context, error) {
+	if err := opts.OK(); err != nil {
+		return nil, nil, fmt.Errorf("chatgpt: %w", err)
+	}
+
 	// Two-step construction: the send funcs close over conv, so we build conv first and set the
 	// funcs before calling base.NewConversation.
 	conv := &conversation{
-		client:      client,
-		customTools: opts.CustomTools,
+		client: client,
+		opts:   opts,
 	}
 	opts.SendStream = conv.sendStream
 	opts.SendNoStream = conv.sendNoStream
@@ -89,9 +92,15 @@ func (c *ChatGPT) StartConversation(ctx context.Context, session *llms.Session) 
 			Config:  c.Config,
 			Stream:  !c.Config.NoStream,
 		},
-		CustomTools: map[modes.Mode][]responses.ToolUnionParam{
+		EnableReasoning: true,
+		ServerTools: map[modes.Mode][]responses.ToolUnionParam{
 			modes.ModeResearch: {
 				responses.ToolParamOfWebSearch(responses.WebSearchToolTypeWebSearch),
+			},
+		},
+		ServerIncludes: map[modes.Mode][]responses.ResponseIncludable{
+			modes.ModeResearch: {
+				responses.ResponseIncludableWebSearchCallActionSources,
 			},
 		},
 	}

@@ -73,14 +73,15 @@ func (g *Grok) StartConversation(ctx context.Context, session *llms.Session) llm
 			Config:  g.config,
 			Stream:  !g.config.NoStream,
 		},
-		CustomTools: map[modes.Mode][]responses.ToolUnionParam{
+		EnableReasoning: true,
+		ServerTools: map[modes.Mode][]responses.ToolUnionParam{
 			modes.ModeResearch: {
-				responses.ToolUnionParam{
+				{
 					OfCustom: &responses.CustomToolParam{
 						Type: constant.Custom("x_search"),
 					},
 				},
-				responses.ToolUnionParam{
+				{
 					OfCustom: &responses.CustomToolParam{
 						Type: constant.Custom("web_search"),
 					},

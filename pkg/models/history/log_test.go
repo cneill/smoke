@@ -71,7 +71,7 @@ func TestLog_AddMessage_StreamMessageIDReplacement(t *testing.T) {
 	)
 	final := streamed.Update(
 		llms.WithID("assistant-msg-id"),
-		llms.WithChunkContent(" world"),
+		llms.WithTextDelta("", " world"),
 	)
 
 	log.AddMessage(streamed)
