@@ -233,8 +233,10 @@ const (
 type ServerToolDetailType string
 
 const (
-	ServerToolDetailTypeUnknown ServerToolDetailType = ""
-	ServerToolDetailTypeOpenAI  ServerToolDetailType = "openai"
+	ServerToolDetailTypeUnknown   ServerToolDetailType = ""
+	ServerToolDetailTypeOpenAI    ServerToolDetailType = "openai"
+	ServerToolDetailTypeAnthropic ServerToolDetailType = "anthropic"
+	ServerToolDetailTypeGemini    ServerToolDetailType = "gemini"
 )
 
 type OpenAIServerToolDetail struct {
@@ -256,24 +258,97 @@ func (d *OpenAIServerToolDetail) OK() error {
 	return nil
 }
 
+type AnthropicServerToolDetail struct {
+	Source LLMType         `json:"source"`
+	Use    json.RawMessage `json:"use"`
+	Result json.RawMessage `json:"result,omitempty"`
+}
+
+func (d *AnthropicServerToolDetail) OK() error {
+	if d.Source != LLMTypeClaude {
+		return fmt.Errorf("invalid Anthropic server tool source %q", d.Source)
+	}
+
+	if len(d.Use) == 0 || !json.Valid(d.Use) {
+		return fmt.Errorf("invalid Anthropic server tool use JSON")
+	}
+
+	if len(d.Result) > 0 && !json.Valid(d.Result) {
+		return fmt.Errorf("invalid Anthropic server tool result JSON")
+	}
+
+	return nil
+}
+
+type GeminiServerToolDetail struct {
+	Source LLMType         `json:"source"`
+	Call   json.RawMessage `json:"call"`
+	Result json.RawMessage `json:"result,omitempty"`
+}
+
+func (d *GeminiServerToolDetail) OK() error {
+	if d.Source != LLMTypeGemini {
+		return fmt.Errorf("invalid Gemini server tool source %q", d.Source)
+	}
+
+	if len(d.Call) == 0 || !json.Valid(d.Call) {
+		return fmt.Errorf("invalid Gemini server tool call JSON")
+	}
+
+	if len(d.Result) > 0 && !json.Valid(d.Result) {
+		return fmt.Errorf("invalid Gemini server tool result JSON")
+	}
+
+	return nil
+}
+
 type ServerToolDetail struct {
-	OpenAI *OpenAIServerToolDetail `json:"openai,omitempty"`
+	OpenAI    *OpenAIServerToolDetail    `json:"openai,omitempty"`
+	Anthropic *AnthropicServerToolDetail `json:"anthropic,omitempty"`
+	Gemini    *GeminiServerToolDetail    `json:"gemini,omitempty"`
 }
 
 func (d ServerToolDetail) Type() ServerToolDetailType {
-	if d.OpenAI != nil {
-		return ServerToolDetailTypeOpenAI
+	candidates := []struct {
+		typ     ServerToolDetailType
+		present bool
+	}{
+		{typ: ServerToolDetailTypeOpenAI, present: d.OpenAI != nil},
+		{typ: ServerToolDetailTypeAnthropic, present: d.Anthropic != nil},
+		{typ: ServerToolDetailTypeGemini, present: d.Gemini != nil},
 	}
 
-	return ServerToolDetailTypeUnknown
+	typ := ServerToolDetailTypeUnknown
+
+	for _, candidate := range candidates {
+		if !candidate.present {
+			continue
+		}
+
+		if typ != ServerToolDetailTypeUnknown {
+			return ServerToolDetailTypeUnknown
+		}
+
+		typ = candidate.typ
+	}
+
+	return typ
 }
 
 func (d ServerToolDetail) OK() error {
 	switch d.Type() {
 	case ServerToolDetailTypeUnknown:
+		if d.OpenAI != nil || d.Anthropic != nil || d.Gemini != nil {
+			return fmt.Errorf("server tool detail must supply at most one of OpenAI, Anthropic, or Gemini")
+		}
+
 		return nil
 	case ServerToolDetailTypeOpenAI:
 		return d.OpenAI.OK()
+	case ServerToolDetailTypeAnthropic:
+		return d.Anthropic.OK()
+	case ServerToolDetailTypeGemini:
+		return d.Gemini.OK()
 	}
 
 	return nil

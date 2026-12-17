@@ -25,7 +25,7 @@ func (testTool) Run(context.Context, tools.Args) (*tools.Output, error) {
 }
 
 func (testTool) Params() tools.Params {
-	return tools.Params{{Key: "path", Type: tools.ParamTypeString, Required: true}}
+	return tools.Params{{Key: "path", Description: "file path", Type: tools.ParamTypeString, Required: true}}
 }
 
 func TestHandleResponsePreservesOrderedBlocksAndReasoning(t *testing.T) {
@@ -106,6 +106,326 @@ func TestProviderToolCallInvalidArgsIsRecordedWithoutResponseError(t *testing.T)
 	require.Len(t, calls, 1)
 	assert.Equal(t, `{"other":true}`, calls[0].RawArgs)
 	assert.NotEmpty(t, calls[0].ArgsError)
+}
+
+func TestResearchModeEnablesWebSearchAndWebFetchTools(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	workTools := conv.newMessageTools(conv.Session())
+	require.Len(t, workTools, 1)
+	assert.NotNil(t, workTools[0].OfTool)
+
+	conv.Session().SetMode(modes.ModeResearch)
+	researchTools := conv.newMessageTools(conv.Session())
+	require.Len(t, researchTools, 3)
+	assert.NotNil(t, researchTools[1].OfWebSearchTool20260318)
+	assert.NotNil(t, researchTools[2].OfWebFetchTool20260318)
+}
+
+func TestHandleResponseServerToolsAndCitations(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	providerBlocks := contentBlocks(t, `[
+		{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"golang releases"}},
+		{
+			"type":"web_search_tool_result","tool_use_id":"srv_1",
+			"content":[{"type":"web_search_result","url":"https://go.dev/doc/devel/release","title":"Go Releases","encrypted_content":"enc"}]
+		},
+		{"type":"server_tool_use","id":"srv_2","name":"web_fetch","input":{"url":"https://example.com/guide"}},
+		{
+			"type":"web_fetch_tool_result","tool_use_id":"srv_2",
+			"content":{
+				"type":"web_fetch_result","url":"https://example.com/guide","retrieved_at":"2026-01-01T00:00:00Z",
+				"content":{"type":"document","title":"Example Guide","source":{"type":"text","media_type":"text/plain","data":"body"}}
+			}
+		},
+		{
+			"type":"text","text":"Latest Go release is out.",
+			"citations":[{
+				"type":"web_search_result_location","url":"https://go.dev/doc/devel/release",
+				"title":"Go Releases","cited_text":"Latest Go","encrypted_index":"idx"
+			}]
+		}
+	]`)
+
+	event := handleResponseEvent(t, conv, "msg_1", providerBlocks)
+	final, ok := event.(llms.EventFinalMessage)
+	require.True(t, ok)
+
+	msg := final.Message
+	require.NoError(t, msg.OK())
+	require.Len(t, msg.Blocks, 3)
+
+	search := msg.Blocks[0].ServerTool
+	require.NotNil(t, search)
+	assert.Equal(t, "srv_1", search.ID)
+	assert.Equal(t, "web_search", search.Name)
+	assert.Equal(t, llms.ServerToolStatusCompleted, search.Status)
+	assert.Equal(t, llms.ServerToolActionSearch, search.Action)
+	assert.Equal(t, []string{"golang releases"}, search.Queries)
+	assert.Equal(t, llms.Citations{{URL: "https://go.dev/doc/devel/release", Title: "Go Releases"}}, search.Sources)
+	require.NotNil(t, search.Detail.Anthropic)
+	assert.NotEmpty(t, search.Detail.Anthropic.Use)
+	assert.NotEmpty(t, search.Detail.Anthropic.Result)
+
+	fetch := msg.Blocks[1].ServerTool
+	require.NotNil(t, fetch)
+	assert.Equal(t, "srv_2", fetch.ID)
+	assert.Equal(t, "web_fetch", fetch.Name)
+	assert.Equal(t, llms.ServerToolActionOpenPage, fetch.Action)
+	assert.Equal(t, "https://example.com/guide", fetch.URL)
+	assert.Equal(t, llms.Citations{{URL: "https://example.com/guide", Title: "Example Guide"}}, fetch.Sources)
+	require.NotNil(t, fetch.Detail.Anthropic)
+	assert.NotEmpty(t, fetch.Detail.Anthropic.Result)
+
+	text := msg.Blocks[2].Text
+	require.NotNil(t, text)
+	assert.Equal(t, llms.Citations{{URL: "https://go.dev/doc/devel/release", Title: "Go Releases"}}, text.Citations)
+}
+
+func TestGetSessionMessagesReplaysOnlyMatchingServerToolPairs(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	useRaw := json.RawMessage(`{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"smoke"}}`)
+	resultRaw := json.RawMessage(`{"type":"web_search_tool_result","tool_use_id":"srv_1",` +
+		`"content":[{"type":"web_search_result","url":"https://go.dev","title":"Go","encrypted_content":"enc"}]}`)
+
+	conv.Session().Messages = []*llms.Message{llms.NewMessage(
+		llms.WithRole(llms.RoleAssistant),
+		llms.WithBlocks(
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID: "srv_1", Name: "web_search", Status: llms.ServerToolStatusCompleted,
+				Detail: llms.ServerToolDetail{
+					Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeClaude, Use: useRaw, Result: resultRaw},
+				},
+			}),
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID: "srv_incomplete", Name: "web_search", Status: llms.ServerToolStatusInProgress,
+				Detail: llms.ServerToolDetail{
+					Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeClaude, Use: useRaw},
+				},
+			}),
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID: "ws_openai", Name: "web_search", Status: llms.ServerToolStatusCompleted,
+				Detail: llms.ServerToolDetail{
+					OpenAI: &llms.OpenAIServerToolDetail{Source: llms.LLMTypeChatGPT, Item: json.RawMessage(`{"type":"web_search_call"}`)},
+				},
+			}),
+			llms.TextContentBlock("Summary."),
+		),
+	)}
+
+	messages := conv.getSessionMessages(conv.Session())
+	require.Len(t, messages, 1)
+	require.Len(t, messages[0].Content, 3)
+	assert.NotNil(t, messages[0].Content[0].OfServerToolUse)
+	assert.NotNil(t, messages[0].Content[1].OfWebSearchToolResult)
+	assert.NotNil(t, messages[0].Content[2].OfText)
+}
+
+func TestHandleStreamChunkServerToolsAndCitations(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	state := newStreamState()
+	accumulator := &anthropic.Message{}
+
+	rawChunks := []string{
+		`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude",` +
+			`"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"smoke tui\"}"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_1",` +
+			`"content":[{"type":"web_search_result","url":"https://go.dev","title":"Go","encrypted_content":"enc"}]}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Found it."}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta",` +
+			`"citation":{"type":"web_search_result_location","url":"https://go.dev","title":"Go","cited_text":"Found","encrypted_index":"idx"}}}`,
+		`{"type":"content_block_stop","index":2}`,
+	}
+
+	var (
+		toolUpdates []llms.ServerToolBlock
+		textDeltas  []llms.EventTextDelta
+		citations   []llms.EventTextCitation
+		done        = make(chan struct{})
+	)
+
+	go func() {
+		defer close(done)
+
+		for evt := range conv.Events() {
+			switch typed := evt.(type) {
+			case llms.EventServerToolUpdate:
+				toolUpdates = append(toolUpdates, typed.Tool)
+			case llms.EventTextDelta:
+				textDeltas = append(textDeltas, typed)
+			case llms.EventTextCitation:
+				citations = append(citations, typed)
+			case llms.EventDone:
+				return
+			}
+		}
+	}()
+
+	for _, raw := range rawChunks {
+		var chunk anthropic.MessageStreamEventUnion
+		require.NoError(t, json.Unmarshal([]byte(raw), &chunk))
+		require.NoError(t, accumulator.Accumulate(chunk))
+		conv.handleStreamChunk(t.Context(), state, accumulator, chunk)
+	}
+
+	conv.Emit(t.Context(), llms.EventDone{})
+	<-done
+
+	require.Len(t, toolUpdates, 3)
+	assert.Equal(t, llms.ServerToolStatusSearching, toolUpdates[0].Status)
+	assert.Empty(t, toolUpdates[0].Queries)
+	assert.Equal(t, llms.ServerToolStatusSearching, toolUpdates[1].Status)
+	assert.Equal(t, []string{"smoke tui"}, toolUpdates[1].Queries)
+	assert.Equal(t, llms.ServerToolStatusCompleted, toolUpdates[2].Status)
+	assert.Equal(t, []string{"smoke tui"}, toolUpdates[2].Queries)
+	assert.Equal(t, llms.Citations{{URL: "https://go.dev", Title: "Go"}}, toolUpdates[2].Sources)
+
+	require.Len(t, textDeltas, 1)
+	assert.Equal(t, "block_2", textDeltas[0].BlockID)
+	assert.Equal(t, "Found it.", textDeltas[0].Text)
+
+	require.Len(t, citations, 1)
+	assert.Equal(t, "block_2", citations[0].BlockID)
+	assert.Equal(t, llms.Citation{URL: "https://go.dev", Title: "Go"}, citations[0].Citation)
+}
+
+func TestHandleResponseCoalescesConsecutiveTextBlocks(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	providerBlocks := contentBlocks(t, `[
+		{"type":"text","text":"Let me look that up."},
+		{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"go releases"}},
+		{
+			"type":"web_search_tool_result","tool_use_id":"srv_1",
+			"content":[{"type":"web_search_result","url":"https://go.dev/doc/devel/release","title":"Go Releases","encrypted_content":"enc"}]
+		},
+		{
+			"type":"text","text":"Go 1.25 is out",
+			"citations":[{
+				"type":"web_search_result_location","url":"https://go.dev/doc/devel/release",
+				"title":"Go Releases","cited_text":"Go 1.25","encrypted_index":"idx_1"
+			}]
+		},
+		{"type":"text","text":" "},
+		{
+			"type":"text","text":"with improved tooling.",
+			"citations":[{
+				"type":"web_search_result_location","url":"https://go.dev/blog/go1.25",
+				"title":"Go 1.25 Blog","cited_text":"tooling","encrypted_index":"idx_2"
+			}]
+		}
+	]`)
+
+	event := handleResponseEvent(t, conv, "msg_1", providerBlocks)
+	final, ok := event.(llms.EventFinalMessage)
+	require.True(t, ok)
+
+	msg := final.Message
+	require.NoError(t, msg.OK())
+	require.Len(t, msg.Blocks, 3)
+
+	require.Equal(t, llms.BlockTypeText, msg.Blocks[0].Type())
+	assert.Equal(t, "block_0", msg.Blocks[0].Text.ID)
+	assert.Equal(t, "Let me look that up.", msg.Blocks[0].Text.Text)
+
+	require.Equal(t, llms.BlockTypeServerTool, msg.Blocks[1].Type())
+	assert.Equal(t, "srv_1", msg.Blocks[1].ServerTool.ID)
+
+	require.Equal(t, llms.BlockTypeText, msg.Blocks[2].Type())
+	assert.Equal(t, "block_3", msg.Blocks[2].Text.ID)
+	assert.Equal(t, "Go 1.25 is out with improved tooling.", msg.Blocks[2].Text.Text)
+	assert.Equal(t, llms.Citations{
+		{URL: "https://go.dev/doc/devel/release", Title: "Go Releases"},
+		{URL: "https://go.dev/blog/go1.25", Title: "Go 1.25 Blog"},
+	}, msg.Blocks[2].Text.Citations)
+}
+
+func TestHandleStreamChunkCoalescesConsecutiveTextBlocks(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	state := newStreamState()
+	accumulator := &anthropic.Message{}
+
+	rawChunks := []string{
+		`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude",` +
+			`"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Searching..."}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"First span"}}`,
+		`{"type":"content_block_delta","index":3,"delta":{"type":"citations_delta",` +
+			`"citation":{"type":"web_search_result_location","url":"https://a.example","title":"A","cited_text":"First","encrypted_index":"i1"}}}`,
+		`{"type":"content_block_stop","index":3}`,
+		`{"type":"content_block_start","index":4,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":" second span."}}`,
+		`{"type":"content_block_delta","index":4,"delta":{"type":"citations_delta",` +
+			`"citation":{"type":"web_search_result_location","url":"https://b.example","title":"B","cited_text":"second","encrypted_index":"i2"}}}`,
+		`{"type":"content_block_stop","index":4}`,
+	}
+
+	var (
+		textDeltas []llms.EventTextDelta
+		citations  []llms.EventTextCitation
+		done       = make(chan struct{})
+	)
+
+	go func() {
+		defer close(done)
+
+		for evt := range conv.Events() {
+			switch typed := evt.(type) {
+			case llms.EventTextDelta:
+				textDeltas = append(textDeltas, typed)
+			case llms.EventTextCitation:
+				citations = append(citations, typed)
+			case llms.EventDone:
+				return
+			}
+		}
+	}()
+
+	for _, raw := range rawChunks {
+		var chunk anthropic.MessageStreamEventUnion
+		require.NoError(t, json.Unmarshal([]byte(raw), &chunk))
+		require.NoError(t, accumulator.Accumulate(chunk))
+		conv.handleStreamChunk(t.Context(), state, accumulator, chunk)
+	}
+
+	conv.Emit(t.Context(), llms.EventDone{})
+	<-done
+
+	require.Len(t, textDeltas, 3)
+	assert.Equal(t, "block_0", textDeltas[0].BlockID)
+	assert.Equal(t, "Searching...", textDeltas[0].Text)
+	assert.Equal(t, "block_3", textDeltas[1].BlockID)
+	assert.Equal(t, "First span", textDeltas[1].Text)
+	assert.Equal(t, "block_3", textDeltas[2].BlockID)
+	assert.Equal(t, " second span.", textDeltas[2].Text)
+
+	require.Len(t, citations, 2)
+	assert.Equal(t, "block_3", citations[0].BlockID)
+	assert.Equal(t, llms.Citation{URL: "https://a.example", Title: "A"}, citations[0].Citation)
+	assert.Equal(t, "block_3", citations[1].BlockID)
+	assert.Equal(t, llms.Citation{URL: "https://b.example", Title: "B"}, citations[1].Citation)
 }
 
 func testConversation(t *testing.T) *conversation {

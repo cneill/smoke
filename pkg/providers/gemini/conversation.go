@@ -126,13 +126,7 @@ func (c *conversation) sendStream(ctx context.Context) error {
 			return err
 		}
 
-		if delta.text != "" {
-			c.Emit(ctx, llms.EventTextDelta{ID: messageID, Text: delta.text})
-		}
-
-		if delta.reasoning != "" {
-			c.Emit(ctx, llms.EventReasoningDelta{ID: messageID, Text: delta.reasoning})
-		}
+		c.emitStreamDelta(ctx, messageID, delta)
 	}
 
 	if err := events.Err(); err != nil {
@@ -146,6 +140,24 @@ func (c *conversation) sendStream(ctx context.Context) error {
 		steps:         accumulator.Steps(),
 		rawArgs:       accumulator.rawArgs,
 	})
+}
+
+func (c *conversation) emitStreamDelta(ctx context.Context, messageID string, delta streamDelta) {
+	if delta.text != "" {
+		c.Emit(ctx, llms.EventTextDelta{ID: messageID, BlockID: delta.blockID, Text: delta.text})
+	}
+
+	for _, citation := range delta.citations {
+		c.Emit(ctx, llms.EventTextCitation{ID: messageID, BlockID: delta.blockID, Citation: citation})
+	}
+
+	for _, tool := range delta.serverTools {
+		c.Emit(ctx, llms.EventServerToolUpdate{ID: messageID, Tool: tool})
+	}
+
+	if delta.reasoning != "" {
+		c.Emit(ctx, llms.EventReasoningDelta{ID: messageID, Text: delta.reasoning})
+	}
 }
 
 // getCreateParams builds a stateless request (Store=false) carrying the full session history. Everything here must be
@@ -231,30 +243,46 @@ func assistantSteps(msg *llms.Message) []interactions.Step {
 	}
 
 	for _, block := range msg.Blocks {
-		switch block.Type() { //nolint:exhaustive // Images are never produced by the assistant.
-		case llms.BlockTypeText:
+		if block.Type() == llms.BlockTypeText {
 			if strings.TrimSpace(block.Text.Text) != "" {
 				pending = append(pending, interactions.NewContent(interactions.TextContent{Text: block.Text.Text}))
 			}
-		case llms.BlockTypeToolCall:
+
+			continue
+		}
+
+		if extra := replayNonTextBlock(block); len(extra) > 0 {
 			flush()
 
-			steps = append(steps, interactions.NewStep(functionCallStep(block.ToolCall.ToolCall)))
-		case llms.BlockTypeReasoning:
-			detail := block.Reasoning.Detail
-			if detail.Type() != llms.ReasoningDetailTypeGemini || detail.Gemini.Source != llms.LLMTypeGemini {
-				continue
-			}
-
-			flush()
-
-			steps = append(steps, interactions.NewStep(thoughtStep(block.Reasoning)))
+			steps = append(steps, extra...)
 		}
 	}
 
 	flush()
 
 	return steps
+}
+
+func replayNonTextBlock(block llms.Block) []interactions.Step {
+	switch block.Type() { //nolint:exhaustive // Text is handled by assistantSteps; images are never produced by assistant.
+	case llms.BlockTypeToolCall:
+		return []interactions.Step{interactions.NewStep(functionCallStep(block.ToolCall.ToolCall))}
+	case llms.BlockTypeReasoning:
+		detail := block.Reasoning.Detail
+		if detail.Type() != llms.ReasoningDetailTypeGemini || detail.Gemini.Source != llms.LLMTypeGemini {
+			return nil
+		}
+
+		return []interactions.Step{interactions.NewStep(thoughtStep(block.Reasoning))}
+	case llms.BlockTypeServerTool:
+		if block.ServerTool.Detail.Type() != llms.ServerToolDetailTypeGemini {
+			return nil
+		}
+
+		return serverToolReplaySteps(block.ServerTool.Detail.Gemini)
+	}
+
+	return nil
 }
 
 func functionCallStep(call llms.ToolCall) interactions.FunctionCallStep {
@@ -326,11 +354,15 @@ func (c *conversation) allTools(session *llms.Session) []interactions.Tool {
 	tools := c.functionTools(session)
 
 	if session.GetMode() == modes.ModeResearch {
-		tools = append(tools, interactions.NewTool(interactions.GoogleSearch{
-			SearchTypes: []interactions.GoogleSearchSearchType{
-				interactions.GoogleSearchSearchTypeWebSearch,
-			},
-		}))
+		tools = append(
+			tools,
+			interactions.NewTool(interactions.GoogleSearch{
+				SearchTypes: []interactions.GoogleSearchSearchType{
+					interactions.GoogleSearchSearchTypeWebSearch,
+				},
+			}),
+			interactions.NewTool(interactions.URLContext{}),
+		)
 	}
 
 	return tools
@@ -436,25 +468,25 @@ func (c *conversation) stepsToMessage(
 	messageID string, steps []interactions.Step, rawArgs map[string]string,
 ) (*llms.Message, error) {
 	blocks := make([]llms.Block, 0, len(steps))
+	serverToolIdx := map[string]int{}
 
 	for _, step := range steps {
-		switch step.Type { //nolint:exhaustive // Input echoes and server-side tool steps are not surfaced.
+		switch step.Type { //nolint:exhaustive // Input echoes and unhandled server-side tool steps are not surfaced.
 		case interactions.StepTypeThought:
 			blocks = append(blocks, reasoningBlock(step.ThoughtStep))
 		case interactions.StepTypeModelOutput:
-			output := step.ModelOutputStep
-			if output.Error != nil {
-				return nil, fmt.Errorf("%w: model output error: %s", llms.ErrCompletion, statusMessage(output.Error))
+			textBlocks, err := modelOutputBlocks(step.ModelOutputStep)
+			if err != nil {
+				return nil, err
 			}
 
-			for _, content := range output.Content {
-				if content.Type == interactions.ContentTypeText && strings.TrimSpace(content.TextContent.Text) != "" {
-					blocks = append(blocks, llms.TextContentBlock(content.TextContent.Text))
-				}
-			}
+			blocks = append(blocks, textBlocks...)
 		case interactions.StepTypeFunctionCall:
 			call := step.FunctionCallStep
 			blocks = append(blocks, llms.ToolContentBlock(c.newToolCall(call.ID, call.Name, rawToolArgs(call, rawArgs))))
+		case interactions.StepTypeGoogleSearchCall, interactions.StepTypeGoogleSearchResult,
+			interactions.StepTypeURLContextCall, interactions.StepTypeURLContextResult:
+			blocks = appendServerToolStep(blocks, serverToolIdx, step)
 		default:
 			slog.Debug("ignoring interaction step", "type", step.Type)
 		}
@@ -465,6 +497,56 @@ func (c *conversation) stepsToMessage(
 		llms.WithRole(llms.RoleAssistant),
 		llms.WithBlocks(blocks...),
 	), nil
+}
+
+func modelOutputBlocks(output *interactions.ModelOutputStep) ([]llms.Block, error) {
+	if output.Error != nil {
+		return nil, fmt.Errorf("%w: model output error: %s", llms.ErrCompletion, statusMessage(output.Error))
+	}
+
+	blocks := make([]llms.Block, 0, len(output.Content))
+	for _, content := range output.Content {
+		if content.Type != interactions.ContentTypeText {
+			continue
+		}
+
+		citations := annotationsToCitations(content.TextContent.Annotations)
+		if strings.TrimSpace(content.TextContent.Text) != "" || len(citations) > 0 {
+			blocks = append(blocks, llms.Block{
+				Text: &llms.TextBlock{
+					Text:      content.TextContent.Text,
+					Citations: citations,
+				},
+			})
+		}
+	}
+
+	return blocks, nil
+}
+
+func appendServerToolStep(blocks []llms.Block, serverToolIdx map[string]int, step interactions.Step) []llms.Block {
+	switch step.Type { //nolint:exhaustive
+	case interactions.StepTypeGoogleSearchCall:
+		tool := serverToolFromGoogleSearchCall(step, llms.ServerToolStatusCompleted)
+		serverToolIdx[tool.ID] = len(blocks)
+
+		return append(blocks, llms.ServerToolContentBlock(tool))
+	case interactions.StepTypeGoogleSearchResult:
+		if idx, ok := serverToolIdx[step.GoogleSearchResultStep.CallID]; ok {
+			mergeGoogleSearchResult(blocks[idx].ServerTool, step)
+		}
+	case interactions.StepTypeURLContextCall:
+		tool := serverToolFromURLContextCall(step, llms.ServerToolStatusCompleted)
+		serverToolIdx[tool.ID] = len(blocks)
+
+		return append(blocks, llms.ServerToolContentBlock(tool))
+	case interactions.StepTypeURLContextResult:
+		if idx, ok := serverToolIdx[step.URLContextResultStep.CallID]; ok {
+			mergeURLContextResult(blocks[idx].ServerTool, step)
+		}
+	}
+
+	return blocks
 }
 
 func reasoningBlock(thought *interactions.ThoughtStep) llms.Block {

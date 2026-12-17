@@ -170,6 +170,65 @@ func TestServerToolAndCitationBlockOK(t *testing.T) {
 	}
 }
 
+func TestServerToolDetailOK(t *testing.T) {
+	t.Parallel()
+
+	validItem := json.RawMessage(`{"type":"server_tool_use","id":"srv_1"}`)
+	badJSON := json.RawMessage(`{bad`)
+
+	tests := []struct {
+		name    string
+		detail  llms.ServerToolDetail
+		wantErr string
+	}{
+		{
+			name:   "valid_anthropic",
+			detail: llms.ServerToolDetail{Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeClaude, Use: validItem, Result: validItem}},
+		},
+		{
+			name:    "invalid_anthropic_source",
+			detail:  llms.ServerToolDetail{Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeChatGPT, Use: validItem}},
+			wantErr: "invalid Anthropic server tool source",
+		},
+		{
+			name:    "invalid_anthropic_result_json",
+			detail:  llms.ServerToolDetail{Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeClaude, Use: validItem, Result: badJSON}},
+			wantErr: "invalid Anthropic server tool result JSON",
+		},
+		{
+			name:   "valid_gemini",
+			detail: llms.ServerToolDetail{Gemini: &llms.GeminiServerToolDetail{Source: llms.LLMTypeGemini, Call: validItem, Result: validItem}},
+		},
+		{
+			name:    "invalid_gemini_source",
+			detail:  llms.ServerToolDetail{Gemini: &llms.GeminiServerToolDetail{Source: llms.LLMTypeClaude, Call: validItem}},
+			wantErr: "invalid Gemini server tool source",
+		},
+		{
+			name: "multiple_details_rejected",
+			detail: llms.ServerToolDetail{
+				OpenAI:    &llms.OpenAIServerToolDetail{Source: llms.LLMTypeChatGPT, Item: validItem},
+				Anthropic: &llms.AnthropicServerToolDetail{Source: llms.LLMTypeClaude, Use: validItem},
+			},
+			wantErr: "at most one of OpenAI, Anthropic, or Gemini",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := test.detail.OK()
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.ErrorContains(t, err, test.wantErr)
+		})
+	}
+}
+
 func TestBlockTypeIsDerivedFromPayload(t *testing.T) {
 	t.Parallel()
 

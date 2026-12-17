@@ -26,7 +26,7 @@ func (testTool) Run(context.Context, tools.Args) (*tools.Output, error) {
 }
 
 func (testTool) Params() tools.Params {
-	return tools.Params{{Key: "path", Type: tools.ParamTypeString, Required: true}}
+	return tools.Params{{Key: "path", Description: "file path", Type: tools.ParamTypeString, Required: true}}
 }
 
 func TestSessionStepsMapsRolesInOrder(t *testing.T) {
@@ -532,6 +532,117 @@ func otherProviderReasoningBlock() llms.Block {
 			Anthropic: &llms.AnthropicReasoningDetail{Source: llms.LLMTypeClaude, Signature: "anthropic"},
 		},
 	})
+}
+
+func TestResearchModeEnablesGoogleSearchAndURLContext(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	workTools := conv.allTools(conv.Session())
+	require.Len(t, workTools, 1)
+	assert.Equal(t, interactions.ToolTypeFunction, workTools[0].Type)
+
+	conv.Session().SetMode(modes.ModeResearch)
+	researchTools := conv.allTools(conv.Session())
+	require.Len(t, researchTools, 3)
+	assert.Equal(t, interactions.ToolTypeGoogleSearch, researchTools[1].Type)
+	assert.Equal(t, interactions.ToolTypeURLContext, researchTools[2].Type)
+}
+
+func TestStepsToMessageServerToolsAndCitations(t *testing.T) {
+	t.Parallel()
+
+	conv := testConversation(t)
+	steps := parseSteps(t, `[
+		{
+			"type":"google_search_call","id":"gs_1",
+			"arguments":{"queries":[" go 1.25 ","","smoke tui"]},"signature":"sig_gs"
+		},
+		{
+			"type":"google_search_result","call_id":"gs_1",
+			"result":[{"search_suggestions":"html"}],"signature":"sig_gs_res"
+		},
+		{
+			"type":"url_context_call","id":"uc_1",
+			"arguments":{"urls":["https://go.dev/doc/devel/release"]},"signature":"sig_uc"
+		},
+		{
+			"type":"url_context_result","call_id":"uc_1",
+			"result":[{"url":"https://go.dev/doc/devel/release","status":"success"}]
+		},
+		{
+			"type":"model_output",
+			"content":[{
+				"type":"text","text":"Latest Go release is available.",
+				"annotations":[{
+					"type":"url_citation","url":"https://go.dev/doc/devel/release","title":"Go Release History"
+				}]
+			}]
+		}
+	]`)
+
+	msg, err := conv.stepsToMessage("msg_1", steps, nil)
+	require.NoError(t, err)
+	require.NoError(t, msg.OK())
+	require.Len(t, msg.Blocks, 3)
+
+	search := msg.Blocks[0].ServerTool
+	require.NotNil(t, search)
+	assert.Equal(t, "gs_1", search.ID)
+	assert.Equal(t, "google_search", search.Name)
+	assert.Equal(t, llms.ServerToolStatusCompleted, search.Status)
+	assert.Equal(t, llms.ServerToolActionSearch, search.Action)
+	assert.Equal(t, []string{"go 1.25", "smoke tui"}, search.Queries)
+	require.NotNil(t, search.Detail.Gemini)
+	assert.NotEmpty(t, search.Detail.Gemini.Call)
+	assert.NotEmpty(t, search.Detail.Gemini.Result)
+
+	urlCtx := msg.Blocks[1].ServerTool
+	require.NotNil(t, urlCtx)
+	assert.Equal(t, "uc_1", urlCtx.ID)
+	assert.Equal(t, "url_context", urlCtx.Name)
+	assert.Equal(t, llms.ServerToolActionOpenPage, urlCtx.Action)
+	assert.Equal(t, "https://go.dev/doc/devel/release", urlCtx.URL)
+	assert.Equal(t, llms.Citations{{URL: "https://go.dev/doc/devel/release"}}, urlCtx.Sources)
+	require.NotNil(t, urlCtx.Detail.Gemini)
+	assert.NotEmpty(t, urlCtx.Detail.Gemini.Result)
+
+	text := msg.Blocks[2].Text
+	require.NotNil(t, text)
+	assert.Equal(t, llms.Citations{{URL: "https://go.dev/doc/devel/release", Title: "Go Release History"}}, text.Citations)
+}
+
+func TestAssistantStepsReplaysOnlyMatchingServerToolOrigin(t *testing.T) {
+	t.Parallel()
+
+	callRaw := json.RawMessage(`{"type":"google_search_call","id":"gs_1","arguments":{"queries":["smoke"]},"signature":"sig"}`)
+	resultRaw := json.RawMessage(`{"type":"google_search_result","call_id":"gs_1","result":[]}`)
+
+	msg := llms.NewMessage(
+		llms.WithRole(llms.RoleAssistant),
+		llms.WithBlocks(
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID: "gs_1", Name: "google_search", Status: llms.ServerToolStatusCompleted,
+				Detail: llms.ServerToolDetail{
+					Gemini: &llms.GeminiServerToolDetail{Source: llms.LLMTypeGemini, Call: callRaw, Result: resultRaw},
+				},
+			}),
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID: "ws_openai", Name: "web_search", Status: llms.ServerToolStatusCompleted,
+				Detail: llms.ServerToolDetail{
+					OpenAI: &llms.OpenAIServerToolDetail{Source: llms.LLMTypeChatGPT, Item: json.RawMessage(`{"type":"web_search_call"}`)},
+				},
+			}),
+			llms.TextContentBlock("Summary."),
+		),
+	)
+
+	steps := assistantSteps(msg)
+	assert.Equal(t, []interactions.StepType{
+		interactions.StepTypeGoogleSearchCall,
+		interactions.StepTypeGoogleSearchResult,
+		interactions.StepTypeModelOutput,
+	}, stepTypes(steps))
 }
 
 func openAIReasoningBlock() llms.Block {
