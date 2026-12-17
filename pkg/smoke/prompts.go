@@ -20,6 +20,8 @@ func (s *Smoke) SystemPrompt(mode modes.Mode) (string, error) {
 		basePrompt = prompts.PlanningSystemPrompt()
 	case modes.ModeReview:
 		basePrompt = prompts.ReviewSystemPrompt()
+	case modes.ModeResearch:
+		basePrompt = prompts.ResearchSystemPrompt()
 	case modes.ModeOneShot:
 		basePrompt = prompts.OneShotSystemPrompt()
 	default:

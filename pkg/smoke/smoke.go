@@ -357,12 +357,14 @@ func (s *Smoke) ShiftMode() error {
 	)
 
 	switch oldMode {
-	case modes.ModeRanking, modes.ModeReview, modes.ModeSummarize:
+	case modes.ModeRanking, modes.ModeResearch, modes.ModeSummarize:
 		newMode = modes.ModeWork
 	case modes.ModeWork:
 		newMode = modes.ModePlanning
 	case modes.ModePlanning:
 		newMode = modes.ModeReview
+	case modes.ModeReview:
+		newMode = modes.ModeResearch
 	}
 
 	slog.Debug("shifting mode", "from", oldMode, "to", newMode)

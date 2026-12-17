@@ -217,6 +217,71 @@ func TestStreamAccumulatorErrors(t *testing.T) {
 	}
 }
 
+func TestStreamAccumulatorServerToolsAndAnnotations(t *testing.T) {
+	t.Parallel()
+
+	raw := `[
+		{"event_type":"interaction.created","interaction":{"id":"int_1","status":"in_progress"}},
+		{"event_type":"step.start","index":0,"step":{"type":"google_search_call","id":"gs_1","arguments":{}}},
+		{"event_type":"step.delta","index":0,"delta":{"type":"google_search_call","arguments":{"queries":["smoke tui"]}}},
+		{"event_type":"step.stop","index":0},
+		{"event_type":"step.start","index":1,"step":{"type":"google_search_result","call_id":"gs_1","result":[]}},
+		{"event_type":"step.stop","index":1},
+		{"event_type":"step.start","index":2,"step":{"type":"url_context_call","id":"uc_1","arguments":{"urls":["https://go.dev"]}}},
+		{"event_type":"step.start","index":3,"step":{"type":"url_context_result","call_id":"uc_1","result":[{"url":"https://go.dev","status":"success"}]}},
+		{"event_type":"step.start","index":4,"step":{"type":"model_output"}},
+		{"event_type":"step.delta","index":4,"delta":{"type":"text","text":"Found it."}},
+		{"event_type":"step.delta","index":4,"delta":{
+			"type":"text_annotation_delta","annotations":[{"type":"url_citation","url":"https://go.dev","title":"Go"}]
+		}},
+		{"event_type":"step.stop","index":4}
+	]`
+
+	var events []interactions.InteractionSSEEvent
+	require.NoError(t, json.Unmarshal([]byte(raw), &events))
+
+	acc := newStreamAccumulator()
+
+	var (
+		toolUpdates []llms.ServerToolBlock
+		citations   llms.Citations
+		textBlockID string
+		citBlockID  string
+	)
+
+	for _, evt := range events {
+		delta, err := acc.Handle(evt)
+		require.NoError(t, err)
+
+		if delta.text != "" {
+			textBlockID = delta.blockID
+		}
+
+		if len(delta.citations) > 0 {
+			citBlockID = delta.blockID
+			citations = append(citations, delta.citations...)
+		}
+
+		toolUpdates = append(toolUpdates, delta.serverTools...)
+	}
+
+	require.Len(t, toolUpdates, 5)
+	assert.Equal(t, llms.ServerToolStatusSearching, toolUpdates[0].Status)
+	assert.Empty(t, toolUpdates[0].Queries)
+	assert.Equal(t, llms.ServerToolStatusSearching, toolUpdates[1].Status)
+	assert.Equal(t, []string{"smoke tui"}, toolUpdates[1].Queries)
+	assert.Equal(t, llms.ServerToolStatusCompleted, toolUpdates[2].Status)
+	assert.Equal(t, []string{"smoke tui"}, toolUpdates[2].Queries)
+	assert.Equal(t, llms.ServerToolStatusInProgress, toolUpdates[3].Status)
+	assert.Equal(t, "https://go.dev", toolUpdates[3].URL)
+	assert.Equal(t, llms.ServerToolStatusCompleted, toolUpdates[4].Status)
+	assert.Equal(t, llms.Citations{{URL: "https://go.dev"}}, toolUpdates[4].Sources)
+
+	assert.Equal(t, "hop_1_step_4", textBlockID)
+	assert.Equal(t, textBlockID, citBlockID)
+	assert.Equal(t, llms.Citations{{URL: "https://go.dev", Title: "Go"}}, citations)
+}
+
 // accumulate feeds JSON-encoded SSE events through a new accumulator, returning the concatenated text and reasoning
 // deltas and the first error encountered.
 func accumulate(t *testing.T, raw string) (*streamAccumulator, streamDelta, error) {

@@ -74,11 +74,13 @@ func (o *Ollama) LLMInfo() *llms.LLMInfo {
 func (o *Ollama) RequiresSessionSystem() bool { return true }
 
 func (o *Ollama) StartConversation(ctx context.Context, session *llms.Session) llms.Conversation {
-	conv, newCtx, err := chatgpt.NewConversation(ctx, o.client, &base.ConversationOpts{
-		Session: session,
-		LLMInfo: o.LLMInfo(),
-		Config:  o.config,
-		Stream:  !o.config.NoStream,
+	conv, newCtx, err := chatgpt.NewConversation(ctx, o.client, &chatgpt.ConversationOpts{
+		ConversationOpts: &base.ConversationOpts{
+			Session: session,
+			LLMInfo: o.LLMInfo(),
+			Config:  o.config,
+			Stream:  !o.config.NoStream,
+		},
 	})
 	if err != nil {
 		// Config was already validated in New(), so this should never happen.

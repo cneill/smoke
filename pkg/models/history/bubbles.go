@@ -108,29 +108,29 @@ func BubbleForReasoning(llmInfo *llms.LLMInfo, text, spinnerFrame string, styles
 	}
 }
 
-// BubbleForHistoryItem takes any item in the history log and translates it into a Bubble appropriate for rendering.
-func BubbleForHistoryItem(item any, styles Styles) Bubble {
+// BubblesForHistoryItem takes any item in the history log and translates it into one or more Bubbles for rendering.
+func BubblesForHistoryItem(item any, styles Styles) []Bubble {
 	switch item := item.(type) {
 	case *llms.Message:
-		return bubbleForLLMMessage(item, styles)
+		return bubblesForLLMMessage(item, styles)
 	case commands.Message:
-		return bubbleForCommandMessage(item, styles)
+		return []Bubble{bubbleForCommandMessage(item, styles)}
 	case ask.Message:
-		return bubbleForAskMessage(item, styles)
+		return []Bubble{bubbleForAskMessage(item, styles)}
 	case *uimsg.Error:
-		return Bubble{
+		return []Bubble{{
 			Style:     styles.ErrorBubble,
 			TitleText: "⛔ Error",
 			Content:   PlainTextContent(item.Error()),
-		}
+		}}
 	case string:
-		return Bubble{
+		return []Bubble{{
 			Style:     styles.UnknownBubble,
 			TitleText: "❓ Unknown message",
 			Content:   PlainTextContent(item),
-		}
+		}}
 	default:
-		return unsupportedHistoryItemBubble(styles, item)
+		return []Bubble{unsupportedHistoryItemBubble(styles, item)}
 	}
 }
 
@@ -174,37 +174,32 @@ func toolRoleContentText(msg *llms.Message, contentText string) (string, error) 
 	return sb.String(), nil
 }
 
-func bubbleForLLMMessage(msg *llms.Message, styles Styles) Bubble {
+func bubblesForLLMMessage(msg *llms.Message, styles Styles) []Bubble {
+	if err := msg.OK(); err != nil {
+		return []Bubble{invalidLLMMessageBubble(msg, styles, err)}
+	}
+
+	if msg.Role == llms.RoleAssistant {
+		return assistantBubbles(msg, styles)
+	}
+
 	var (
 		style       BubbleStyle
 		titleText   string
 		contentText = msg.TextContent()
 	)
 
-	if err := msg.OK(); err != nil {
-		return invalidLLMMessageBubble(msg, styles, err)
-	}
-
-	switch msg.Role {
+	switch msg.Role { //nolint:exhaustive
 	case llms.RoleUser:
 		style = styles.UserBubble
 		titleText = "👤 User"
-	case llms.RoleAssistant:
-		style = styles.AssistantBubble
-		titleText = fmt.Sprintf("🤖 %s (%s)", msg.LLMInfo.Type, msg.LLMInfo.ModelName)
-		contentText = assistantRoleContentText(msg, contentText)
-
-		// TODO: move this outside the switch?
-		if strings.TrimSpace(contentText) == "" {
-			return Bubble{}
-		}
 	case llms.RoleTool:
 		style = styles.ToolBubble
 		titleText = "🔧 Tool"
 
 		text, err := toolRoleContentText(msg, contentText)
 		if err != nil {
-			return invalidLLMMessageBubble(msg, styles, err)
+			return []Bubble{invalidLLMMessageBubble(msg, styles, err)}
 		}
 
 		contentText = text
@@ -216,11 +211,140 @@ func bubbleForLLMMessage(msg *llms.Message, styles Styles) Bubble {
 		titleText = "❓ Unknown Role"
 	}
 
-	return Bubble{
+	return []Bubble{{
 		Style:        style,
 		TitleText:    titleText,
 		SubtitleText: msg.Added.Format(time.DateTime),
 		Content:      llmBubbleContent(msg, contentText),
+	}}
+}
+
+func assistantBubbles(msg *llms.Message, styles Styles) []Bubble {
+	titleText := "🤖 Assistant"
+	if msg.LLMInfo != nil {
+		titleText = fmt.Sprintf("🤖 %s (%s)", msg.LLMInfo.Type, msg.LLMInfo.ModelName)
+	}
+
+	timestamp := msg.Added.Format(time.DateTime)
+	blocks := orderedAssistantDisplayBlocks(msg.Blocks)
+	lastTextBlockIdx := lastNonEmptyTextBlockIndex(blocks)
+	bubbles := make([]Bubble, 0, len(blocks))
+
+	for idx, block := range blocks {
+		switch block.Type() {
+		case llms.BlockTypeText:
+			rendered := block.Text.RenderMarkdown()
+			if strings.TrimSpace(rendered) == "" {
+				continue
+			}
+
+			if idx == lastTextBlockIdx {
+				rendered = assistantRoleContentText(msg, rendered)
+			}
+
+			bubbles = append(bubbles, Bubble{
+				Style:        styles.AssistantBubble,
+				TitleText:    titleText,
+				SubtitleText: timestamp,
+				Content:      MarkdownContent(rendered),
+			})
+		case llms.BlockTypeServerTool:
+			bubbles = append(bubbles, serverToolBubble(block.ServerTool, timestamp, styles))
+		case llms.BlockTypeImage, llms.BlockTypeToolCall, llms.BlockTypeReasoning, llms.BlockTypeUnknown:
+		}
+	}
+
+	if msg.HasToolCalls() && lastTextBlockIdx == -1 {
+		bubbles = append(bubbles, Bubble{
+			Style:        styles.AssistantBubble,
+			TitleText:    titleText,
+			SubtitleText: timestamp,
+			Content:      MarkdownContent(assistantRoleContentText(msg, "")),
+		})
+	}
+
+	return bubbles
+}
+
+func lastNonEmptyTextBlockIndex(blocks llms.Blocks) int {
+	lastIdx := -1
+
+	for idx, block := range blocks {
+		if block.Type() == llms.BlockTypeText && strings.TrimSpace(block.Text.RenderMarkdown()) != "" {
+			lastIdx = idx
+		}
+	}
+
+	return lastIdx
+}
+
+// orderedAssistantDisplayBlocks ensures completed server-tool bubbles appear before the final text bubble when a
+// provider returns output items with the final message ahead of trailing server-tool calls, without disturbing
+// earlier interleaved blocks.
+func orderedAssistantDisplayBlocks(blocks llms.Blocks) llms.Blocks {
+	lastTextIdx := lastNonEmptyTextBlockIndex(blocks)
+	if lastTextIdx == -1 {
+		return blocks
+	}
+
+	var (
+		trailingTools  llms.Blocks
+		trailingOthers llms.Blocks
+	)
+
+	for idx, block := range blocks {
+		if block.Type() == llms.BlockTypeServerTool {
+			if block.ServerTool.Status != "" && block.ServerTool.Status != llms.ServerToolStatusCompleted {
+				return blocks
+			}
+
+			if idx > lastTextIdx {
+				trailingTools = append(trailingTools, block)
+			}
+
+			continue
+		}
+
+		if idx > lastTextIdx {
+			trailingOthers = append(trailingOthers, block)
+		}
+	}
+
+	if len(trailingTools) == 0 {
+		return blocks
+	}
+
+	ordered := make(llms.Blocks, 0, len(blocks))
+	ordered = append(ordered, blocks[:lastTextIdx]...)
+	ordered = append(ordered, trailingTools...)
+	ordered = append(ordered, blocks[lastTextIdx])
+	ordered = append(ordered, trailingOthers...)
+
+	return ordered
+}
+
+func serverToolBubble(tool *llms.ServerToolBlock, timestamp string, styles Styles) Bubble {
+	subtitleText := timestamp
+	if tool.Status != "" && tool.Status != llms.ServerToolStatusCompleted {
+		subtitleText = string(tool.Status) + " | " + timestamp
+	}
+
+	// Placeholders are presentation-only; they are never stored on the ServerToolBlock.
+	content := strings.TrimSpace(tool.RenderMarkdown())
+
+	switch {
+	case content != "":
+	case tool.Status == llms.ServerToolStatusSearching:
+		content = "*Searching...*"
+	default:
+		content = "*Running...*"
+	}
+
+	return Bubble{
+		Style:        styles.ServerToolBubble,
+		TitleText:    "🌐 Server tool: " + tool.Name,
+		SubtitleText: subtitleText,
+		Content:      MarkdownContent(content),
 	}
 }
 

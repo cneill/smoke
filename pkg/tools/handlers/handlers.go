@@ -85,6 +85,17 @@ func ReviewTools() []tools.Initializer {
 	}
 }
 
+func ResearchTools() []tools.Initializer {
+	return []tools.Initializer{
+		activate_skill.New,
+		ask.New,
+		planadd.New,
+		plancompletion.New,
+		planread.New,
+		planupdate.New,
+	}
+}
+
 // OneShotTools returns the tool set used for non-interactive one-shot prompts (no writes / edits).
 func OneShotTools() []tools.Initializer {
 	return []tools.Initializer{

@@ -363,3 +363,52 @@ func TestModelReasoningClearedByEvents(t *testing.T) {
 		})
 	}
 }
+
+func TestModelRendersAndUpdatesServerToolBubblesInPlace(t *testing.T) {
+	t.Parallel()
+
+	model, err := history.New(&history.Opts{
+		Width:  80,
+		Height: 30,
+	})
+	require.NoError(t, err)
+
+	llmInfo := &llms.LLMInfo{Type: llms.LLMTypeChatGPT, ModelName: "gpt-5"}
+
+	inProgress := llms.NewMessage(
+		llms.WithID("resp_1"),
+		llms.WithRole(llms.RoleAssistant),
+		llms.WithLLMInfo(llmInfo),
+		llms.WithBlocks(
+			llms.ServerToolContentBlock(llms.ServerToolBlock{
+				ID:     "ws_1",
+				Name:   "web_search",
+				Status: llms.ServerToolStatusSearching,
+			}),
+		),
+	)
+
+	model, _ = model.Update(history.ContentUpdate{Message: inProgress})
+	assert.Contains(t, model.Content(), "Server tool: web_search")
+	assert.Contains(t, model.Content(), "Searching...")
+
+	completed := inProgress.Update(
+		llms.WithServerToolUpdate(llms.ServerToolBlock{
+			ID:      "ws_1",
+			Name:    "web_search",
+			Status:  llms.ServerToolStatusCompleted,
+			Action:  llms.ServerToolActionSearch,
+			Queries: []string{"smoke tui"},
+		}),
+		llms.WithTextDelta("m1", "Here is the answer."),
+		llms.WithTextCitation("m1", llms.Citation{URL: "https://example.com", Title: "Example"}),
+	)
+
+	model, _ = model.Update(history.ContentUpdate{Message: completed})
+	assert.Contains(t, model.Content(), "Server tool: web_search")
+	assert.Contains(t, model.Content(), "smoke tui")
+	assert.NotContains(t, model.Content(), "Searching...")
+	assert.Contains(t, model.Content(), "Here is the answer.")
+	assert.Contains(t, model.Content(), "Sources:")
+	assert.Contains(t, model.Content(), "Example")
+}

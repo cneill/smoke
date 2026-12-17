@@ -25,35 +25,41 @@ type streamAccumulator struct {
 	// count is the best approximation of the current context size.
 	usage *interactions.Usage
 
+	hop       int
 	completed []interactions.Step
 	current   map[int]*interactions.Step
 	args      map[int]*strings.Builder
 	// rawArgs stores unparseable streamed argument JSON keyed by function call ID so the caller can surface it as
 	// ToolCall.ArgsError instead of failing the turn.
-	rawArgs map[string]string
+	rawArgs     map[string]string
+	serverTools map[string]llms.ServerToolBlock
 }
 
 func newStreamAccumulator() *streamAccumulator {
 	return &streamAccumulator{
-		current: map[int]*interactions.Step{},
-		args:    map[int]*strings.Builder{},
-		rawArgs: map[string]string{},
+		current:     map[int]*interactions.Step{},
+		args:        map[int]*strings.Builder{},
+		rawArgs:     map[string]string{},
+		serverTools: map[string]llms.ServerToolBlock{},
 	}
 }
 
 type streamDelta struct {
-	text      string
-	reasoning string
+	blockID     string
+	text        string
+	reasoning   string
+	citations   llms.Citations
+	serverTools []llms.ServerToolBlock
 }
 
-// Handle applies a single stream event. It returns any model output text or reasoning summary contained in the event
-// so the caller can emit deltas.
+// Handle applies a single stream event. It returns any model output text, reasoning summary, citations, or
+// server-tool updates contained in the event so the caller can emit streaming updates.
 func (a *streamAccumulator) Handle(event interactions.InteractionSSEEvent) (streamDelta, error) {
 	switch event.Type { //nolint:exhaustive // Unknown and future event types are logged and ignored.
 	case interactions.InteractionSSEEventTypeInteractionCreated:
 		a.startHop(event.InteractionCreatedEvent)
 	case interactions.InteractionSSEEventTypeStepStart:
-		a.startStep(event.StepStart)
+		return a.startStep(event.StepStart), nil
 	case interactions.InteractionSSEEventTypeStepDelta:
 		return a.applyDelta(event.StepDelta), nil
 	case interactions.InteractionSSEEventTypeStepStop:
@@ -92,6 +98,7 @@ func (a *streamAccumulator) startHop(event *interactions.InteractionCreatedEvent
 
 	interaction := event.Interaction
 
+	a.hop++
 	a.completed = append(a.completed, a.currentSteps()...)
 	a.current = map[int]*interactions.Step{}
 	a.args = map[int]*strings.Builder{}
@@ -100,13 +107,82 @@ func (a *streamAccumulator) startHop(event *interactions.InteractionCreatedEvent
 	a.setUsage(interaction.Usage)
 }
 
-func (a *streamAccumulator) startStep(event *interactions.StepStart) {
+func (a *streamAccumulator) textBlockID(index int) string {
+	return fmt.Sprintf("hop_%d_step_%d", a.hop, index)
+}
+
+func (a *streamAccumulator) startStep(event *interactions.StepStart) streamDelta {
 	if event == nil {
-		return
+		return streamDelta{}
 	}
 
 	step := event.Step
 	a.current[event.Index] = &step
+
+	switch step.Type { //nolint:exhaustive
+	case interactions.StepTypeGoogleSearchCall:
+		tool := serverToolFromGoogleSearchCall(step, llms.ServerToolStatusSearching)
+		return a.recordServerTool(tool)
+	case interactions.StepTypeURLContextCall:
+		tool := serverToolFromURLContextCall(step, llms.ServerToolStatusInProgress)
+		return a.recordServerTool(tool)
+	case interactions.StepTypeGoogleSearchResult:
+		return a.recordGoogleSearchResult(step)
+	case interactions.StepTypeURLContextResult:
+		return a.recordURLContextResult(step)
+	}
+
+	return streamDelta{}
+}
+
+func (a *streamAccumulator) recordServerTool(tool llms.ServerToolBlock) streamDelta {
+	if tool.ID == "" {
+		return streamDelta{}
+	}
+
+	a.serverTools[tool.ID] = tool
+
+	return streamDelta{serverTools: []llms.ServerToolBlock{tool}}
+}
+
+func (a *streamAccumulator) recordGoogleSearchResult(step interactions.Step) streamDelta {
+	callID := step.GoogleSearchResultStep.CallID
+	if callID == "" {
+		return streamDelta{}
+	}
+
+	tool, ok := a.serverTools[callID]
+	if !ok {
+		tool = llms.ServerToolBlock{
+			ID:     callID,
+			Name:   googleSearchToolName,
+			Action: llms.ServerToolActionSearch,
+		}
+	}
+
+	mergeGoogleSearchResult(&tool, step)
+
+	return a.recordServerTool(tool)
+}
+
+func (a *streamAccumulator) recordURLContextResult(step interactions.Step) streamDelta {
+	callID := step.URLContextResultStep.CallID
+	if callID == "" {
+		return streamDelta{}
+	}
+
+	tool, ok := a.serverTools[callID]
+	if !ok {
+		tool = llms.ServerToolBlock{
+			ID:     callID,
+			Name:   urlContextToolName,
+			Action: llms.ServerToolActionOpenPage,
+		}
+	}
+
+	mergeURLContextResult(&tool, step)
+
+	return a.recordServerTool(tool)
 }
 
 func (a *streamAccumulator) statusUpdate(update *interactions.InteractionStatusUpdate) {
@@ -157,8 +233,7 @@ func (a *streamAccumulator) setUsage(usage *interactions.Usage) {
 	}
 }
 
-// applyDelta merges a step delta into the step at its index and returns any model output text or reasoning summary it
-// carried.
+// applyDelta merges a step delta into the step at its index and returns any streaming updates it carried.
 func (a *streamAccumulator) applyDelta(delta *interactions.StepDelta) streamDelta {
 	if delta == nil {
 		return streamDelta{}
@@ -166,20 +241,160 @@ func (a *streamAccumulator) applyDelta(delta *interactions.StepDelta) streamDelt
 
 	data := delta.Delta
 
-	switch data.Type { //nolint:exhaustive // Media and server-side tool deltas are not used by Smoke.
+	switch data.Type { //nolint:exhaustive // Media and other server-side tool deltas are not used by Smoke.
 	case interactions.StepDeltaDataTypeText:
-		return streamDelta{text: a.applyTextDelta(delta.Index, data.TextDelta)}
+		return streamDelta{
+			blockID: a.textBlockID(delta.Index),
+			text:    a.applyTextDelta(delta.Index, data.TextDelta),
+		}
+	case interactions.StepDeltaDataTypeTextAnnotationDelta:
+		return streamDelta{
+			blockID:   a.textBlockID(delta.Index),
+			citations: a.applyTextAnnotationDelta(delta.Index, data.TextAnnotationDelta),
+		}
 	case interactions.StepDeltaDataTypeThoughtSummary:
 		return streamDelta{reasoning: a.applyThoughtSummary(delta.Index, data.ThoughtSummaryDelta)}
 	case interactions.StepDeltaDataTypeThoughtSignature:
 		a.applyThoughtSignature(delta.Index, data.ThoughtSignatureDelta)
 	case interactions.StepDeltaDataTypeArgumentsDelta:
 		a.applyArgumentsDelta(delta.Index, data.ArgumentsDelta)
+	case interactions.StepDeltaDataTypeGoogleSearchCall, interactions.StepDeltaDataTypeGoogleSearchResult,
+		interactions.StepDeltaDataTypeURLContextCall, interactions.StepDeltaDataTypeURLContextResult:
+		return a.applyServerToolDelta(delta.Index, data)
 	default:
 		slog.Debug("ignoring unhandled Interactions step delta", "type", data.Type, "index", delta.Index)
 	}
 
 	return streamDelta{}
+}
+
+func (a *streamAccumulator) applyServerToolDelta(index int, data interactions.StepDeltaData) streamDelta {
+	switch data.Type { //nolint:exhaustive
+	case interactions.StepDeltaDataTypeGoogleSearchCall:
+		return a.applyGoogleSearchCallDelta(index, data.GoogleSearchCallDelta)
+	case interactions.StepDeltaDataTypeGoogleSearchResult:
+		return a.applyGoogleSearchResultDelta(index, data.GoogleSearchResultDelta)
+	case interactions.StepDeltaDataTypeURLContextCall:
+		return a.applyURLContextCallDelta(index, data.URLContextCallDelta)
+	case interactions.StepDeltaDataTypeURLContextResult:
+		return a.applyURLContextResultDelta(index, data.URLContextResultDelta)
+	}
+
+	return streamDelta{}
+}
+
+func (a *streamAccumulator) applyTextAnnotationDelta(index int, delta *interactions.TextAnnotationDelta) llms.Citations {
+	if delta == nil || len(delta.Annotations) == 0 {
+		return nil
+	}
+
+	if step := a.stepAt(index, interactions.StepTypeModelOutput); step != nil {
+		appendModelAnnotations(step.ModelOutputStep, delta.Annotations)
+	}
+
+	return annotationsToCitations(delta.Annotations)
+}
+
+func (a *streamAccumulator) applyGoogleSearchCallDelta(index int, delta *interactions.GoogleSearchCallDelta) streamDelta {
+	if delta == nil {
+		return streamDelta{}
+	}
+
+	step := a.current[index]
+	if step == nil || step.Type != interactions.StepTypeGoogleSearchCall {
+		return streamDelta{}
+	}
+
+	if len(delta.Arguments.Queries) > 0 {
+		step.GoogleSearchCallStep.Arguments.Queries = append(step.GoogleSearchCallStep.Arguments.Queries, delta.Arguments.Queries...)
+	}
+
+	if delta.Signature != nil {
+		step.GoogleSearchCallStep.Signature = delta.Signature
+	}
+
+	status := llms.ServerToolStatusSearching
+	if prev, ok := a.serverTools[step.GoogleSearchCallStep.ID]; ok && prev.Status != "" {
+		status = prev.Status
+	}
+
+	return a.recordServerTool(serverToolFromGoogleSearchCall(*step, status))
+}
+
+func (a *streamAccumulator) applyGoogleSearchResultDelta(index int, delta *interactions.GoogleSearchResultDelta) streamDelta {
+	if delta == nil {
+		return streamDelta{}
+	}
+
+	step := a.current[index]
+	if step == nil || step.Type != interactions.StepTypeGoogleSearchResult {
+		return streamDelta{}
+	}
+
+	if len(delta.Result) > 0 {
+		step.GoogleSearchResultStep.Result = append(step.GoogleSearchResultStep.Result, delta.Result...)
+	}
+
+	if delta.IsError != nil {
+		step.GoogleSearchResultStep.IsError = delta.IsError
+	}
+
+	if delta.Signature != nil {
+		step.GoogleSearchResultStep.Signature = delta.Signature
+	}
+
+	return a.recordGoogleSearchResult(*step)
+}
+
+func (a *streamAccumulator) applyURLContextCallDelta(index int, delta *interactions.URLContextCallDelta) streamDelta {
+	if delta == nil {
+		return streamDelta{}
+	}
+
+	step := a.current[index]
+	if step == nil || step.Type != interactions.StepTypeURLContextCall {
+		return streamDelta{}
+	}
+
+	if len(delta.Arguments.Urls) > 0 {
+		step.URLContextCallStep.Arguments.Urls = append(step.URLContextCallStep.Arguments.Urls, delta.Arguments.Urls...)
+	}
+
+	if delta.Signature != nil {
+		step.URLContextCallStep.Signature = delta.Signature
+	}
+
+	status := llms.ServerToolStatusInProgress
+	if prev, ok := a.serverTools[step.URLContextCallStep.ID]; ok && prev.Status != "" {
+		status = prev.Status
+	}
+
+	return a.recordServerTool(serverToolFromURLContextCall(*step, status))
+}
+
+func (a *streamAccumulator) applyURLContextResultDelta(index int, delta *interactions.URLContextResultDelta) streamDelta {
+	if delta == nil {
+		return streamDelta{}
+	}
+
+	step := a.current[index]
+	if step == nil || step.Type != interactions.StepTypeURLContextResult {
+		return streamDelta{}
+	}
+
+	if len(delta.Result) > 0 {
+		step.URLContextResultStep.Result = append(step.URLContextResultStep.Result, delta.Result...)
+	}
+
+	if delta.IsError != nil {
+		step.URLContextResultStep.IsError = delta.IsError
+	}
+
+	if delta.Signature != nil {
+		step.URLContextResultStep.Signature = delta.Signature
+	}
+
+	return a.recordURLContextResult(*step)
 }
 
 func (a *streamAccumulator) applyTextDelta(index int, delta *interactions.TextDelta) string {
@@ -311,6 +526,15 @@ func appendModelText(output *interactions.ModelOutputStep, text string) {
 	}
 
 	output.Content = append(output.Content, interactions.NewContent(interactions.TextContent{Text: text}))
+}
+
+func appendModelAnnotations(output *interactions.ModelOutputStep, annotations []interactions.Annotation) {
+	if n := len(output.Content); n > 0 && output.Content[n-1].Type == interactions.ContentTypeText {
+		output.Content[n-1].TextContent.Annotations = append(output.Content[n-1].TextContent.Annotations, annotations...)
+		return
+	}
+
+	output.Content = append(output.Content, interactions.NewContent(interactions.TextContent{Annotations: annotations}))
 }
 
 func appendThoughtSummary(thought *interactions.ThoughtStep, text string) {

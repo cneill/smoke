@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/responses"
 )
 
 type ChatGPT struct {
@@ -53,20 +55,26 @@ func (c *ChatGPT) LLMInfo() *llms.LLMInfo {
 }
 func (c *ChatGPT) RequiresSessionSystem() bool { return true }
 
-// NewConversation constructs a chatgpt conversation using the provided base opts. This allows
-// callers (e.g. the grok provider) to reuse the ChatGPT wire protocol while supplying their own
-// LLMInfo, config, or stream preference. The opts.SendStream and opts.SendNoStream fields are
-// set automatically and must be left nil by the caller.
+// NewConversation constructs a chatgpt conversation using the provided opts. This allows callers (e.g. the grok
+// provider) to reuse the ChatGPT wire protocol while supplying their own LLMInfo, config, or stream preference. The
+// opts.SendStream and opts.SendNoStream fields are set automatically and must be left nil by the caller.
 //
 // The caller is responsible for launching the conversation via go conv.Start(newCtx).
-func NewConversation(ctx context.Context, client openai.Client, opts *base.ConversationOpts) (llms.Conversation, context.Context, error) {
+func NewConversation(ctx context.Context, client openai.Client, opts *ConversationOpts) (llms.Conversation, context.Context, error) {
+	if err := opts.OK(); err != nil {
+		return nil, nil, fmt.Errorf("chatgpt: %w", err)
+	}
+
 	// Two-step construction: the send funcs close over conv, so we build conv first and set the
 	// funcs before calling base.NewConversation.
-	conv := &conversation{client: client}
+	conv := &conversation{
+		client: client,
+		opts:   opts,
+	}
 	opts.SendStream = conv.sendStream
 	opts.SendNoStream = conv.sendNoStream
 
-	baseConv, newCtx, err := base.NewConversation(ctx, opts)
+	baseConv, newCtx, err := base.NewConversation(ctx, opts.ConversationOpts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("chatgpt: failed to create base conversation: %w", err)
 	}
@@ -77,12 +85,27 @@ func NewConversation(ctx context.Context, client openai.Client, opts *base.Conve
 }
 
 func (c *ChatGPT) StartConversation(ctx context.Context, session *llms.Session) llms.Conversation {
-	conv, newCtx, err := NewConversation(ctx, c.Client, &base.ConversationOpts{
-		Session: session,
-		LLMInfo: c.LLMInfo(),
-		Config:  c.Config,
-		Stream:  !c.Config.NoStream,
-	})
+	opts := &ConversationOpts{
+		ConversationOpts: &base.ConversationOpts{
+			Session: session,
+			LLMInfo: c.LLMInfo(),
+			Config:  c.Config,
+			Stream:  !c.Config.NoStream,
+		},
+		EnableReasoning: true,
+		ServerTools: map[modes.Mode][]responses.ToolUnionParam{
+			modes.ModeResearch: {
+				responses.ToolParamOfWebSearch(responses.WebSearchToolTypeWebSearch),
+			},
+		},
+		ServerIncludes: map[modes.Mode][]responses.ResponseIncludable{
+			modes.ModeResearch: {
+				responses.ResponseIncludableWebSearchCallActionSources,
+			},
+		},
+	}
+
+	conv, newCtx, err := NewConversation(ctx, c.Client, opts)
 	if err != nil {
 		// Config was already validated in New(), so this should never happen.
 		panic(fmt.Sprintf("chatgpt: failed to create conversation: %v", err))

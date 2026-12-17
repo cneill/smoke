@@ -5,11 +5,27 @@ type Event interface {
 }
 
 type EventTextDelta struct {
-	ID   string
-	Text string
+	ID      string
+	BlockID string
+	Text    string
 }
 
 func (e EventTextDelta) isEvent() {}
+
+type EventTextCitation struct {
+	ID       string
+	BlockID  string
+	Citation Citation
+}
+
+func (e EventTextCitation) isEvent() {}
+
+type EventServerToolUpdate struct {
+	ID   string
+	Tool ServerToolBlock
+}
+
+func (e EventServerToolUpdate) isEvent() {}
 
 type EventReasoningDelta struct {
 	ID   string

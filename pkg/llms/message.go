@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -146,6 +145,16 @@ func (m *Message) ReasoningSummaries() []string {
 
 func (m *Message) HasToolCalls() bool { return len(m.ToolCalls()) > 0 }
 
+func (m *Message) HasServerTools() bool {
+	for _, block := range m.Blocks {
+		if block.Type() == BlockTypeServerTool {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (m *Message) LogValue() slog.Value {
 	attrs := []slog.Attr{
 		slog.String("id", m.ID),
@@ -173,19 +182,34 @@ func (m *Message) ToMarkdown() string {
 	builder := &strings.Builder{}
 	fmt.Fprintf(builder, "# %s\n*(%s)*\n\n", m.Role, m.Added.Format(time.RFC1123))
 
-	calls, text := m.ToolCalls(), m.TextContent()
-	if len(calls) > 0 {
-		for _, call := range calls {
-			fmt.Fprintf(builder, "**Tool called:** `%s`\n**Args:** `%s`\n", call.Name, call.ArgsString())
-		}
+	hasToolCalls := m.HasToolCalls()
+	parts := make([]string, 0, len(m.Blocks))
 
-		if text != "" {
-			fmt.Fprintf(builder, "**Content:**\n\n%s\n", text)
+	for _, block := range m.Blocks {
+		switch block.Type() {
+		case BlockTypeToolCall:
+			call := block.ToolCall.ToolCall
+			parts = append(parts, fmt.Sprintf("**Tool called:** `%s`\n**Args:** `%s`", call.Name, call.ArgsString()))
+		case BlockTypeServerTool:
+			heading := fmt.Sprintf("**Server tool:** `%s`", block.ServerTool.Name)
+			if content := strings.TrimSpace(block.ServerTool.RenderMarkdown()); content != "" {
+				parts = append(parts, heading+"\n\n"+content)
+			} else {
+				parts = append(parts, heading)
+			}
+		case BlockTypeText:
+			if rendered := block.Text.RenderMarkdown(); rendered != "" {
+				if hasToolCalls {
+					parts = append(parts, "**Content:**\n\n"+rendered)
+				} else {
+					parts = append(parts, rendered)
+				}
+			}
+		case BlockTypeImage, BlockTypeReasoning, BlockTypeUnknown:
 		}
-	} else {
-		builder.WriteString(text)
 	}
 
+	builder.WriteString(strings.Join(parts, "\n\n"))
 	builder.WriteString("\n\n----\n")
 
 	return builder.String()
@@ -297,17 +321,48 @@ func WithLLMInfo(info *LLMInfo) MessageOpt {
 	}
 }
 
-func WithChunkContent(content string) MessageOpt {
+func textBlockForUpdate(msg *Message, blockID string) *TextBlock {
+	if lastIdx := len(msg.Blocks) - 1; lastIdx >= 0 &&
+		msg.Blocks[lastIdx].Type() == BlockTypeText &&
+		msg.Blocks[lastIdx].Text.ID == blockID {
+		return msg.Blocks[lastIdx].Text
+	}
+
+	textBlock := &TextBlock{ID: blockID}
+	msg.Blocks = append(msg.Blocks, Block{Text: textBlock})
+
+	return textBlock
+}
+
+func WithTextDelta(blockID, text string) MessageOpt {
 	return func(msg *Message) *Message {
-		for i := range slices.Backward(msg.Blocks) {
-			if msg.Blocks[i].Type() == BlockTypeText {
-				msg.Blocks[i].Text.Text += content
+		textBlockForUpdate(msg, blockID).Text += text
+		return msg
+	}
+}
+
+func WithTextCitation(blockID string, citation Citation) MessageOpt {
+	return func(msg *Message) *Message {
+		block := textBlockForUpdate(msg, blockID)
+		block.Citations = append(block.Citations, citation)
+
+		return msg
+	}
+}
+
+func WithServerToolUpdate(tool ServerToolBlock) MessageOpt {
+	return func(msg *Message) *Message {
+		updated := ServerToolContentBlock(tool)
+
+		for idx := range msg.Blocks {
+			if msg.Blocks[idx].Type() == BlockTypeServerTool && msg.Blocks[idx].ServerTool.ID == tool.ID {
+				msg.Blocks[idx] = updated
 
 				return msg
 			}
 		}
 
-		msg.Blocks = append(msg.Blocks, TextContentBlock(content))
+		msg.Blocks = append(msg.Blocks, updated)
 
 		return msg
 	}

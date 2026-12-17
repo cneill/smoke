@@ -215,6 +215,19 @@ func ReviewSystemPrompt() *Prompt {
 	return builder.Build()
 }
 
+func ResearchSystemPrompt() *Prompt {
+	builder := NewBuilder("work_system")
+	builder.ApplyPreset(SystemPreset(), Append)
+
+	builder.Replace(
+		SectionTaskContext,
+		P("Your job is to perform research to answer the user's queries. Use the plan tools if necessary to keep "+
+			"track of tasks you've been asked to help with."),
+	)
+
+	return builder.Build()
+}
+
 // OneShotSystemPrompt builds the system prompt for a single, non-interactive, read-only request.
 func OneShotSystemPrompt() *Prompt {
 	builder := NewBuilder("oneshot_system")

@@ -12,6 +12,7 @@ const (
 	ModeWork      = "work"
 	ModePlanning  = "planning"
 	ModeReview    = "review"
+	ModeResearch  = "research"
 	ModeSummarize = "summarize"
 	ModeRanking   = "ranking"
 	ModeOneShot   = "oneshot"
@@ -28,6 +29,7 @@ func AllModes() Modes {
 		ModeWork,
 		ModePlanning,
 		ModeReview,
+		ModeResearch,
 		ModeSummarize,
 		ModeRanking,
 		ModeOneShot,
@@ -39,6 +41,7 @@ func SelectableModes() Modes {
 		ModeWork,
 		ModePlanning,
 		ModeReview,
+		ModeResearch,
 	}
 }
 

@@ -63,6 +63,8 @@ func (s *Smoke) ModeToolInitializers(mode modes.Mode) []tools.Initializer {
 		enabledTools = handlers.SummarizeTools()
 	case modes.ModeOneShot:
 		enabledTools = handlers.OneShotTools()
+	case modes.ModeResearch:
+		enabledTools = handlers.ResearchTools()
 	default:
 		enabledTools = handlers.WorkTools()
 	}
