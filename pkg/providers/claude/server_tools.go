@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
@@ -156,6 +157,26 @@ func mergeWebFetchResult(block *llms.ServerToolBlock, result anthropic.WebFetchT
 	}
 }
 
+func genericServerToolResultInfo(block any) (string, anthropic.ServerToolUseBlockName, string, bool) {
+	switch result := block.(type) {
+	case anthropic.CodeExecutionToolResultBlock:
+		return result.ToolUseID, anthropic.ServerToolUseBlockNameCodeExecution, result.RawJSON(), true
+	case anthropic.BashCodeExecutionToolResultBlock:
+		return result.ToolUseID, anthropic.ServerToolUseBlockNameBashCodeExecution, result.RawJSON(), true
+	case anthropic.TextEditorCodeExecutionToolResultBlock:
+		return result.ToolUseID, anthropic.ServerToolUseBlockNameTextEditorCodeExecution, result.RawJSON(), true
+	case anthropic.ToolSearchToolResultBlock:
+		return result.ToolUseID, anthropic.ServerToolUseBlockNameToolSearchToolRegex, result.RawJSON(), true
+	default:
+		return "", "", "", false
+	}
+}
+
+func mergeGenericServerToolResult(block *llms.ServerToolBlock, rawJSON string) {
+	block.Status = llms.ServerToolStatusCompleted
+	attachAnthropicResultJSON(block, rawJSON)
+}
+
 func attachAnthropicResultJSON(block *llms.ServerToolBlock, rawJSON string) {
 	if rawJSON == "" || block.Detail.Anthropic == nil {
 		return
@@ -193,27 +214,90 @@ func citationDeltaToCitation(delta anthropic.CitationsDelta) (llms.Citation, boo
 	return llms.Citation{}, false
 }
 
-func serverToolReplayParams(detail *llms.AnthropicServerToolDetail) []anthropic.ContentBlockParamUnion {
+type serverToolReplay struct {
+	id           string
+	callerToolID string
+	use          anthropic.ContentBlockParamUnion
+	result       anthropic.ContentBlockParamUnion
+}
+
+type serverToolReplayState struct {
+	openParents []serverToolReplay
+	emittedIDs  map[string]struct{}
+}
+
+func newServerToolReplayState() *serverToolReplayState {
+	return &serverToolReplayState{
+		emittedIDs: map[string]struct{}{},
+	}
+}
+
+func (s *serverToolReplayState) appendServerTool(
+	contentBlocks []anthropic.ContentBlockParamUnion,
+	detail *llms.AnthropicServerToolDetail,
+) []anthropic.ContentBlockParamUnion {
+	replay, ok := parseServerToolReplay(detail)
+	if !ok {
+		return contentBlocks
+	}
+
+	if replay.callerToolID != "" {
+		if _, exists := s.emittedIDs[replay.callerToolID]; !exists {
+			return contentBlocks
+		}
+
+		for len(s.openParents) > 0 && s.openParents[len(s.openParents)-1].id != replay.callerToolID {
+			top := s.openParents[len(s.openParents)-1]
+			s.openParents = s.openParents[:len(s.openParents)-1]
+
+			contentBlocks = append(contentBlocks, top.result)
+		}
+	} else {
+		contentBlocks = s.flush(contentBlocks)
+	}
+
+	contentBlocks = append(contentBlocks, replay.use)
+	s.emittedIDs[replay.id] = struct{}{}
+	s.openParents = append(s.openParents, replay)
+
+	return contentBlocks
+}
+
+func (s *serverToolReplayState) flush(
+	contentBlocks []anthropic.ContentBlockParamUnion,
+) []anthropic.ContentBlockParamUnion {
+	for _, parent := range slices.Backward(s.openParents) {
+		contentBlocks = append(contentBlocks, parent.result)
+	}
+
+	s.openParents = s.openParents[:0]
+
+	return contentBlocks
+}
+
+func parseServerToolReplay(detail *llms.AnthropicServerToolDetail) (serverToolReplay, bool) {
 	if detail == nil || detail.Source != llms.LLMTypeClaude || len(detail.Use) == 0 || len(detail.Result) == 0 {
-		return nil
+		return serverToolReplay{}, false
 	}
 
 	var useBlock anthropic.ServerToolUseBlock
 	if err := json.Unmarshal(detail.Use, &useBlock); err != nil || useBlock.ID == "" || useBlock.Name == "" {
-		return nil
+		return serverToolReplay{}, false
 	}
 
 	resultBlock, ok := unmarshalServerToolResult(detail.Result)
 	if !ok {
-		return nil
+		return serverToolReplay{}, false
 	}
 
 	useParam := useBlock.ToParam()
 
-	return []anthropic.ContentBlockParamUnion{
-		{OfServerToolUse: &useParam},
-		resultBlock.ToParam(),
-	}
+	return serverToolReplay{
+		id:           useBlock.ID,
+		callerToolID: useBlock.Caller.ToolID,
+		use:          anthropic.ContentBlockParamUnion{OfServerToolUse: &useParam},
+		result:       resultBlock.ToParam(),
+	}, true
 }
 
 func unmarshalServerToolResult(raw json.RawMessage) (anthropic.ContentBlockUnion, bool) {
@@ -223,7 +307,12 @@ func unmarshalServerToolResult(raw json.RawMessage) (anthropic.ContentBlockUnion
 	}
 
 	switch resultBlock.AsAny().(type) {
-	case anthropic.WebSearchToolResultBlock, anthropic.WebFetchToolResultBlock:
+	case anthropic.WebSearchToolResultBlock,
+		anthropic.WebFetchToolResultBlock,
+		anthropic.CodeExecutionToolResultBlock,
+		anthropic.BashCodeExecutionToolResultBlock,
+		anthropic.TextEditorCodeExecutionToolResultBlock,
+		anthropic.ToolSearchToolResultBlock:
 		return resultBlock, true
 	default:
 		return anthropic.ContentBlockUnion{}, false
