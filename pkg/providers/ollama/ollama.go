@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/providers/base"
@@ -44,6 +45,15 @@ func New(config *llms.Config) (llms.LLM, error) {
 
 	opts := []option.RequestOption{
 		option.WithBaseURL(config.BaseURL),
+	}
+
+	parsedBase, err := url.Parse(config.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid base URL %q: %w", config.BaseURL, err)
+	}
+
+	if parsedBase.Scheme == "http" {
+		opts = append(opts, option.WithUnsafeAllowHTTP())
 	}
 
 	if config.APIKey != "" {
