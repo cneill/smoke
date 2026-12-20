@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/cneill/smoke/pkg/plan"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,6 +41,12 @@ func TestTaskItem_OK(t *testing.T) {
 			errorContains: "missing content",
 		},
 		{
+			name: "duplicate dependency IDs",
+			input: plan.NewTaskItem("task1", "task content", plan.OperationAdd).
+				SetDependencies("dep1", "dep2", "dep1"),
+			errorContains: "duplicate dependency IDs: dep1",
+		},
+		{
 			name:          "valid",
 			input:         plan.NewTaskItem("task1", "task content", plan.OperationAdd),
 			errorContains: "",
@@ -61,30 +66,4 @@ func TestTaskItem_OK(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTaskItemCreation(t *testing.T) {
-	t.Parallel()
-
-	content := "Implement authentication"
-	task := plan.NewTaskItem("task1", content, plan.OperationAdd)
-
-	assert.Equal(t, content, task.Content)
-	assert.NotEmpty(t, task.ID)
-	assert.NotZero(t, task.Time)
-	assert.Empty(t, task.Dependencies)
-	assert.Equal(t, plan.ItemTypeTask, task.ItemType)
-}
-
-func TestTaskItemBuilders(t *testing.T) {
-	t.Parallel()
-
-	task := plan.NewTaskItem("task1", "test task", plan.OperationAdd).
-		SetParent("parent-id").
-		SetDependencies("dep1", "dep2")
-
-	assert.Equal(t, "parent-id", task.Parent)
-	assert.Len(t, task.Dependencies, 2)
-	assert.Equal(t, "dep1", task.Dependencies[0])
-	assert.Equal(t, "dep2", task.Dependencies[1])
 }

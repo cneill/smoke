@@ -449,14 +449,9 @@ func (m *Model) handlePlanMessage(msg plan.Message) tea.Cmd {
 			PromptMessage: msg.PromptMessage,
 			Content: &uimsg.HistoryContent{Blocks: []uimsg.HistoryBlock{
 				{
-					Type:  uimsg.HistoryBlockFields,
-					Title: "Plan metadata",
-					Fields: []uimsg.HistoryField{
-						uimsg.NewField("Plan ID", current.PlanID),
-						uimsg.NewField("Session", current.SessionName),
-						uimsg.NewField("Project", current.ProjectPath),
-						uimsg.NewField("Log path", current.LogPath),
-					},
+					Type:   uimsg.HistoryBlockFields,
+					Title:  "Plan metadata",
+					Fields: planMetadataFields(current),
 				},
 				{
 					Type:  uimsg.HistoryBlockMarkdown,
@@ -502,6 +497,7 @@ func (m *Model) handlePlanMessage(msg plan.Message) tea.Cmd {
 		}
 
 		m.planPicker = planpicker.New(plans, m.history.GetWidth(), m.history.GetHeight()+m.input.GetHeight()+1)
+		cmds = append(cmds, m.planPicker.Init())
 	}
 
 	return tea.Batch(cmds...)
@@ -522,7 +518,7 @@ func (m *Model) handlePlanPickerMessage(msg planpicker.Message) tea.Cmd {
 
 		cmds = append(cmds, updateHistory(commands.HistoryUpdateMessage{
 			PromptMessage: commands.PromptMessage{Command: "plan", Args: []string{"resume"}},
-			Message:       "Resumed plan " + metadata.PlanID + ".",
+			Message:       resumedMessage(metadata),
 		}))
 	case planpicker.CanceledMessage:
 		m.planPicker = nil
@@ -534,6 +530,35 @@ func (m *Model) handlePlanPickerMessage(msg planpicker.Message) tea.Cmd {
 	}
 
 	return tea.Batch(cmds...)
+}
+
+// planMetadataFields builds the /plan current metadata block, showing the plan's name and description when set.
+func planMetadataFields(current planPkg.Metadata) []uimsg.HistoryField {
+	fields := []uimsg.HistoryField{}
+
+	if current.Name != "" {
+		fields = append(fields, uimsg.NewField("Name", current.Name))
+	}
+
+	if current.Description != "" {
+		fields = append(fields, uimsg.NewField("Description", current.Description))
+	}
+
+	return append(fields,
+		uimsg.NewField("Plan ID", current.PlanID),
+		uimsg.NewField("Session", current.SessionName),
+		uimsg.NewField("Project", current.ProjectPath),
+		uimsg.NewField("Log path", current.LogPath),
+	)
+}
+
+// resumedMessage builds the history message shown after resuming a plan, including its name when it has one.
+func resumedMessage(metadata planPkg.Metadata) string {
+	if metadata.Name == "" {
+		return "Resumed plan " + metadata.PlanID + "."
+	}
+
+	return fmt.Sprintf("Resumed plan %q (%s).", metadata.Name, metadata.PlanID)
 }
 
 // applyHistory synchronously updates the history model, for control / update messages where ordering matters.

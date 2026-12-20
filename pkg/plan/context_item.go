@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 type ContextType string
@@ -41,19 +42,27 @@ func NewContextItem(contextType ContextType, content string, operation Operation
 }
 
 func (c *ContextItem) OK() error {
-	switch {
-	case c == nil:
+	if c == nil {
 		return fmt.Errorf("context item is empty")
-	case c.BaseItem.OK() != nil:
-		return fmt.Errorf("error with base properties: %w", c.BaseItem.OK())
+	}
+
+	if err := c.BaseItem.OK(); err != nil {
+		return err
+	}
+
+	switch {
 	case c.ItemType != ItemTypeContext:
 		return fmt.Errorf("mismatched item type: expecting %q, got %q", ItemTypeContext, c.ItemType)
 	case !slices.Contains(allContextTypes(), c.ContextType):
 		return fmt.Errorf("%w: %q", ErrUnknownContextType, c.ContextType)
 	case c.Content == "":
 		return fmt.Errorf("missing content")
-		// case len(c.Owners) == 0:
-		// 	return fmt.Errorf("missing owners")
+	case len(c.Owners) == 0 && c.Operation == OperationAdd:
+		return fmt.Errorf("missing owner IDs")
+	}
+
+	if duplicates := duplicateIDs(c.Owners); len(duplicates) > 0 {
+		return fmt.Errorf("duplicate owner IDs: %s", strings.Join(duplicates, ", "))
 	}
 
 	return nil

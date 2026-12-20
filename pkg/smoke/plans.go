@@ -59,7 +59,13 @@ func (s *Smoke) ListPlans() ([]plan.Metadata, error) {
 	return plans, nil
 }
 
+// CurrentPlan returns the active plan's metadata. The plan manager's metadata is authoritative because the plan's name
+// and description can change while the plan is active.
 func (s *Smoke) CurrentPlan() plan.Metadata {
+	if s.planManager != nil {
+		return s.planManager.Metadata()
+	}
+
 	return s.activePlan
 }
 

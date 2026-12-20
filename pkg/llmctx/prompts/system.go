@@ -74,6 +74,9 @@ func PlanningSystemPrompt() *Prompt {
 			"user message, add a concise context item. Craft your plan so that it can be executed in a fresh session "+
 			"without the current planning conversation thread.", tools.NamePlanAdd),
 		P("Once your plan is complete, explain it and ask the user for feedback."),
+		Pf("Give the plan a short, properly capitalized name (e.g. \"Migrate Authentication to JWT Tokens\") and an "+
+			"optional one-line description via the `metadata` param of `%s` or `%s`; every plan must have a name.",
+			tools.NamePlanAdd, tools.NamePlanUpdate),
 	)
 
 	// Rules

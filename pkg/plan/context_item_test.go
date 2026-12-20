@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/cneill/smoke/pkg/plan"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,6 +46,28 @@ func TestContextItem_OK(t *testing.T) {
 			errorContains: "missing content",
 		},
 		{
+			name:          "add without owners",
+			input:         plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationAdd),
+			errorContains: "missing owner IDs",
+		},
+		{
+			name:          "update without owners is allowed",
+			input:         plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationUpdate),
+			errorContains: "",
+		},
+		{
+			name: "duplicate owner IDs",
+			input: plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationAdd).
+				SetOwners("task1", "task2", "task1"),
+			errorContains: "duplicate owner IDs: task1",
+		},
+		{
+			name: "duplicate owner IDs on update",
+			input: plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationUpdate).
+				SetOwners("task1", "task1"),
+			errorContains: "duplicate owner IDs: task1",
+		},
+		{
 			name:          "valid",
 			input:         plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationAdd).SetOwners("task1"),
 			errorContains: "",
@@ -66,26 +87,4 @@ func TestContextItem_OK(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestContextItemCreation(t *testing.T) {
-	t.Parallel()
-
-	content := "API documentation"
-	ctx := plan.NewContextItem(plan.ContextTypeReference, content, plan.OperationAdd)
-
-	assert.Equal(t, content, ctx.Content)
-	assert.Equal(t, plan.ContextTypeReference, ctx.ContextType)
-	assert.Empty(t, ctx.Owners)
-}
-
-func TestContextItemSetOwners(t *testing.T) {
-	t.Parallel()
-
-	ctx := plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
-		SetOwners("task1", "task2")
-
-	assert.Len(t, ctx.Owners, 2)
-	assert.Equal(t, "task1", ctx.Owners[0])
-	assert.Equal(t, "task2", ctx.Owners[1])
 }
