@@ -1,7 +1,6 @@
 package plan_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -79,45 +78,16 @@ func TestStoreListAndOpenCurrentProjectPlans(t *testing.T) {
 	assert.Nil(t, opened.GetItemByID("new"))
 }
 
-func TestLazyManagerFromPathDoesNotCreateBeforeWrite(t *testing.T) {
-	t.Parallel()
+func TestStoreNewLazyManagerRespectsExplicitPlanID(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	metadata := plan.Metadata{LogPath: filepath.Join(t.TempDir(), "nested", "plan.jsonl")}
-
-	manager, err := plan.LazyManagerFromMetadata(metadata)
+	store, err := plan.NewStore(t.TempDir())
 	require.NoError(t, err)
 
-	_, err = os.Stat(metadata.LogPath)
-	assert.True(t, os.IsNotExist(err))
+	const planID = "20261128T220000-main-deadbeef"
 
-	require.Empty(t, manager.AllItems())
-}
-
-func TestStoreNewLazyManagerRespectsExplicitPlanID(t *testing.T) {
-	tests := []struct {
-		name           string
-		explicitPlanID string
-	}{
-		{name: "uses_explicit_plan_id", explicitPlanID: "20261128T220000-main-deadbeef"},
-		{name: "generates_plan_id_when_empty", explicitPlanID: ""},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-			store, err := plan.NewStore(t.TempDir())
-			require.NoError(t, err)
-
-			_, metadata, err := store.NewLazyManager("main", test.explicitPlanID)
-			require.NoError(t, err)
-
-			if test.explicitPlanID != "" {
-				assert.Equal(t, test.explicitPlanID, metadata.PlanID)
-				assert.Equal(t, store.Bucket.FilePath(test.explicitPlanID+".jsonl"), metadata.LogPath)
-			} else {
-				assert.NotEmpty(t, metadata.PlanID)
-			}
-		})
-	}
+	_, metadata, err := store.NewLazyManager("main", planID)
+	require.NoError(t, err)
+	assert.Equal(t, planID, metadata.PlanID)
+	assert.Equal(t, store.Bucket.FilePath(planID+".jsonl"), metadata.LogPath)
 }

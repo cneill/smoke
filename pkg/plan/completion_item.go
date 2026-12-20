@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 type CompletionStatus string
@@ -40,11 +41,15 @@ func NewCompletionItem(content string, taskIDs ...string) *CompletionItem {
 }
 
 func (c *CompletionItem) OK() error {
-	switch {
-	case c == nil:
+	if c == nil {
 		return fmt.Errorf("completion item is empty")
-	case c.BaseItem.OK() != nil:
-		return fmt.Errorf("error with base properties: %w", c.BaseItem.OK())
+	}
+
+	if err := c.BaseItem.OK(); err != nil {
+		return err
+	}
+
+	switch {
 	case c.ItemType != ItemTypeCompletion:
 		return fmt.Errorf("mismatched item type: expecting %q, got %q", ItemTypeCompletion, c.ItemType)
 	case !slices.Contains(allCompletionStatuses(), c.Status):
@@ -53,6 +58,10 @@ func (c *CompletionItem) OK() error {
 		return fmt.Errorf("missing content")
 	case len(c.TaskIDs) == 0:
 		return fmt.Errorf("missing task IDs")
+	}
+
+	if duplicates := duplicateIDs(c.TaskIDs); len(duplicates) > 0 {
+		return fmt.Errorf("duplicate task IDs: %s", strings.Join(duplicates, ", "))
 	}
 
 	return nil

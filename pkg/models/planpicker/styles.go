@@ -3,18 +3,20 @@ package planpicker
 import "github.com/charmbracelet/lipgloss"
 
 type Styles struct {
-	Container        lipgloss.Style
-	Title            lipgloss.Style
-	Help             lipgloss.Style
-	Empty            lipgloss.Style
-	Item             lipgloss.Style
-	ItemSelected     lipgloss.Style
-	PlanName         lipgloss.Style
-	PlanNameSelected lipgloss.Style
-	LogPath          lipgloss.Style
-	LogPathSelected  lipgloss.Style
-	Cursor           lipgloss.Style
-	Count            lipgloss.Style
+	Container           lipgloss.Style
+	Title               lipgloss.Style
+	Help                lipgloss.Style
+	Empty               lipgloss.Style
+	Item                lipgloss.Style
+	ItemSelected        lipgloss.Style
+	PlanName            lipgloss.Style
+	PlanNameSelected    lipgloss.Style
+	Description         lipgloss.Style
+	DescriptionSelected lipgloss.Style
+	LogPath             lipgloss.Style
+	LogPathSelected     lipgloss.Style
+	Cursor              lipgloss.Style
+	Count               lipgloss.Style
 }
 
 func InitStyles() Styles {
@@ -65,11 +67,18 @@ func InitStyles() Styles {
 			Bold(true),
 		PlanName: lipgloss.NewStyle().
 			Foreground(text).
-			Background(panel),
+			Background(panel).
+			Bold(true),
 		PlanNameSelected: lipgloss.NewStyle().
 			Foreground(offwhite).
 			Background(darkorange).
 			Bold(true),
+		Description: lipgloss.NewStyle().
+			Foreground(muted).
+			Background(panel),
+		DescriptionSelected: lipgloss.NewStyle().
+			Foreground(darkgold).
+			Background(darkorange),
 		LogPath: lipgloss.NewStyle().
 			Foreground(muted).
 			Background(panel),
@@ -116,4 +125,12 @@ func (s Styles) LogPathStyle(selected bool) lipgloss.Style {
 	}
 
 	return s.LogPath
+}
+
+func (s Styles) DescriptionStyle(selected bool) lipgloss.Style {
+	if selected {
+		return s.DescriptionSelected
+	}
+
+	return s.Description
 }

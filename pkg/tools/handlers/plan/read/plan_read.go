@@ -3,6 +3,7 @@ package planread
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/cneill/smoke/pkg/plan"
 	"github.com/cneill/smoke/pkg/tools"
@@ -30,20 +31,15 @@ func (p *PlanRead) Name() string { return tools.NamePlanRead }
 func (p *PlanRead) Description() string {
 	examples := tools.CollectExamples(p.Examples()...)
 
-	return fmt.Sprintf("Read the current state of the plan, including all tasks, sub-tasks, dependencies, completions, "+
-		"and contexts. Must set at least one of %q / %q to true.%s", ParamPending, ParamCompleted, examples)
+	return "Read the current plan state: tasks, subtasks, dependencies, completion statuses/notes, and context. " +
+		"Superseded completion attempts are listed in a separate section. " +
+		"Defaults to pending items only when neither flag is provided." + examples
 }
 
 func (p *PlanRead) SetPlanManager(manager *plan.Manager) { p.PlanManager = manager }
 
 func (p *PlanRead) Examples() tools.Examples {
 	return tools.Examples{
-		{
-			Description: "Read only the tasks that have not been completed in the current plan",
-			Args: tools.Args{
-				ParamPending: true,
-			},
-		},
 		{
 			Description: "Read all pending and completed tasks in the current plan",
 			Args: tools.Args{
@@ -58,12 +54,12 @@ func (p *PlanRead) Params() tools.Params {
 	return tools.Params{
 		{
 			Key:         ParamPending,
-			Description: "Include pending/incomplete plan items?",
+			Description: "Include pending tasks (including failed/partial). Defaults to true if neither flag is set.",
 			Type:        tools.ParamTypeBoolean,
 		},
 		{
 			Key:         ParamCompleted,
-			Description: "Include completed plan items?",
+			Description: "Include completed tasks (success and obsolete).",
 			Type:        tools.ParamTypeBoolean,
 		},
 	}
@@ -74,14 +70,21 @@ func (p *PlanRead) Run(_ context.Context, args tools.Args) (*tools.Output, error
 		return nil, fmt.Errorf("plan manager not set")
 	}
 
+	pendingRaw := args.GetBool(ParamPending)
+	completedRaw := args.GetBool(ParamCompleted)
+
 	var pending, completed bool
 
-	if pendingRaw := args.GetBool(ParamPending); pendingRaw != nil && *pendingRaw {
+	if pendingRaw == nil && completedRaw == nil {
 		pending = true
-	}
+	} else {
+		if pendingRaw != nil {
+			pending = *pendingRaw
+		}
 
-	if completedRaw := args.GetBool(ParamCompleted); completedRaw != nil && *completedRaw {
-		completed = true
+		if completedRaw != nil {
+			completed = *completedRaw
+		}
 	}
 
 	if !pending && !completed {
@@ -103,9 +106,28 @@ func (p *PlanRead) Run(_ context.Context, args tools.Args) (*tools.Output, error
 		}
 	}
 
+	if header := planHeader(p.PlanManager.Metadata()); header != "" {
+		content = header + "\n\n" + content
+	}
+
 	output := &tools.Output{
 		Text: content,
 	}
 
 	return output, nil
+}
+
+// planHeader renders the plan's name and description as Markdown, or an empty string when the plan has neither.
+func planHeader(metadata plan.Metadata) string {
+	sections := []string{}
+
+	if metadata.Name != "" {
+		sections = append(sections, "# "+metadata.Name)
+	}
+
+	if metadata.Description != "" {
+		sections = append(sections, metadata.Description)
+	}
+
+	return strings.Join(sections, "\n\n")
 }
