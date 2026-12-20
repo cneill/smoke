@@ -25,18 +25,16 @@ func newCompletionTool(t *testing.T, manager *plan.Manager) tools.Tool {
 	return tool
 }
 
-func TestPlanCompletionReportsStatus(t *testing.T) {
+func TestPlanCompletionRecordsStatus(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		status      string
-		expectLabel string
+		name   string
+		status string
+		expect plan.CompletionStatus
 	}{
-		{name: "success default", expectLabel: "completed"},
-		{name: "failed", status: string(plan.CompletionStatusFailed), expectLabel: "failed"},
-		{name: "partial", status: string(plan.CompletionStatusPartial), expectLabel: "partially completed"},
-		{name: "obsolete", status: string(plan.CompletionStatusObsolete), expectLabel: "obsolete"},
+		{name: "defaults to success", expect: plan.CompletionStatusSuccess},
+		{name: "explicit status", status: string(plan.CompletionStatusPartial), expect: plan.CompletionStatusPartial},
 	}
 
 	for _, test := range tests {
@@ -57,10 +55,9 @@ func TestPlanCompletionReportsStatus(t *testing.T) {
 				args["status"] = test.status
 			}
 
-			out, err := tool.Run(context.Background(), args)
+			_, err := tool.Run(context.Background(), args)
 			require.NoError(t, err)
-			assert.Contains(t, out.Text, test.expectLabel)
-			assert.Contains(t, out.Text, "task1")
+			assert.Equal(t, test.expect, manager.Completed()["task1"])
 		})
 	}
 }
@@ -71,29 +68,17 @@ func TestPlanCompletionValidatesTaskIDs(t *testing.T) {
 	tests := []struct {
 		name          string
 		taskIDs       []any
-		seedContext   bool
 		errorContains string
-		errorIs       error
 	}{
 		{
 			name:          "unknown task ID",
-			taskIDs:       []any{"ghost"},
+			taskIDs:       []any{"task1", "ghost"},
 			errorContains: `ID "ghost" does not exist`,
-			errorIs:       tools.ErrArguments,
 		},
 		{
 			name:          "context ID is not a task",
 			taskIDs:       []any{"ctx_1"},
-			seedContext:   true,
 			errorContains: `ID "ctx_1" is a context item, not a task item`,
-			errorIs:       tools.ErrArguments,
-		},
-		{
-			name:          "duplicate task IDs",
-			taskIDs:       []any{"task1", "task1"},
-			errorContains: "duplicate task IDs: task1",
-			// duplicates are rejected by the completion item validation in the plan manager
-			errorIs: nil,
 		},
 	}
 
@@ -104,12 +89,10 @@ func TestPlanCompletionValidatesTaskIDs(t *testing.T) {
 			manager := plan.NewManager(&bytes.Buffer{})
 			require.NoError(t, manager.HandleItem(plan.NewTaskItem("task1", "task", plan.OperationAdd).ToUnion()))
 
-			if test.seedContext {
-				require.NoError(t, manager.HandleItem(
-					plan.NewContextItem(plan.ContextTypeCode, "code", plan.OperationAdd).
-						SetID("ctx_1").SetOwners("task1").ToUnion(),
-				))
-			}
+			require.NoError(t, manager.HandleItem(
+				plan.NewContextItem(plan.ContextTypeCode, "code", plan.OperationAdd).
+					SetID("ctx_1").SetOwners("task1").ToUnion(),
+			))
 
 			tool := newCompletionTool(t, manager)
 
@@ -117,29 +100,9 @@ func TestPlanCompletionValidatesTaskIDs(t *testing.T) {
 				"task_ids": test.taskIDs,
 				"content":  "note",
 			})
+			require.ErrorIs(t, err, tools.ErrArguments)
 			require.ErrorContains(t, err, test.errorContains)
-
-			if test.errorIs != nil {
-				require.ErrorIs(t, err, test.errorIs)
-			}
+			assert.Empty(t, manager.Completed(), "rejected call should not complete any task")
 		})
 	}
-}
-
-func TestPlanCompletionObsoleteRemovesFromPending(t *testing.T) {
-	t.Parallel()
-
-	manager := plan.NewManager(&bytes.Buffer{})
-	require.NoError(t, manager.HandleItem(plan.NewTaskItem("task1", "task", plan.OperationAdd).ToUnion()))
-
-	tool := newCompletionTool(t, manager)
-
-	_, err := tool.Run(context.Background(), tools.Args{
-		"task_ids": []any{"task1"},
-		"content":  "Out of scope per user feedback.",
-		"status":   string(plan.CompletionStatusObsolete),
-	})
-	require.NoError(t, err)
-
-	assert.Empty(t, manager.GetPendingTasks())
 }

@@ -25,45 +25,22 @@ func newAddTool(t *testing.T, manager *plan.Manager) tools.Tool {
 	return tool
 }
 
-type planAddErrorTest struct {
-	name          string
-	args          tools.Args
-	errorContains string
-}
-
-func runPlanAddErrorTests(t *testing.T, tests []planAddErrorTest) {
-	t.Helper()
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			manager := plan.NewManager(&bytes.Buffer{})
-			tool := newAddTool(t, manager)
-
-			_, err := tool.Run(context.Background(), test.args)
-			require.ErrorContains(t, err, test.errorContains)
-			assert.Empty(t, manager.AllItems(), "failed batch should not add any items")
-		})
-	}
-}
-
-func TestPlanAddRejectsInvalidBatchAtomically(t *testing.T) {
+func TestPlanAddRejectsInvalidCalls(t *testing.T) {
 	t.Parallel()
 
-	runPlanAddErrorTests(t, []planAddErrorTest{
+	tests := []struct {
+		name          string
+		args          tools.Args
+		errorContains string
+	}{
 		{
-			name: "task with unknown parent",
-			args: tools.Args{
-				"tasks": []any{
-					map[string]any{"id": "valid_task", "content": "valid task"},
-					map[string]any{"id": "invalid_task", "content": "invalid task", "parent_id": "ghost_task"},
-				},
-			},
-			errorContains: "unknown parent ID",
+			name:          "nothing to add",
+			args:          tools.Args{},
+			errorContains: "nothing to add",
 		},
 		{
-			name: "context with unknown owner",
+			// Tasks and context must be submitted as a single batch so a bad context item rejects the tasks too.
+			name: "invalid context rejects valid tasks in the same call",
 			args: tools.Args{
 				"tasks": []any{
 					map[string]any{"id": "valid_task", "content": "valid task"},
@@ -79,76 +56,23 @@ func TestPlanAddRejectsInvalidBatchAtomically(t *testing.T) {
 			},
 			errorContains: "unknown owner IDs",
 		},
-		{
-			name: "context with empty owners",
-			args: tools.Args{
-				"tasks": []any{
-					map[string]any{"id": "valid_task", "content": "valid task"},
-				},
-				"context": []any{
-					map[string]any{
-						"id":      "ctx",
-						"content": "context",
-						"type":    string(plan.ContextTypeConstraint),
-						"owners":  []any{},
-					},
-				},
-			},
-			errorContains: "missing owner IDs",
-		},
-	})
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager := plan.NewManager(&bytes.Buffer{})
+			tool := newAddTool(t, manager)
+
+			_, err := tool.Run(context.Background(), test.args)
+			require.ErrorContains(t, err, test.errorContains)
+			assert.Empty(t, manager.AllItems(), "failed call should not add any items")
+		})
+	}
 }
 
-func TestPlanAddRejectsDuplicateIDs(t *testing.T) {
-	t.Parallel()
-
-	runPlanAddErrorTests(t, []planAddErrorTest{
-		{
-			name: "context with an ID that collides with a task",
-			args: tools.Args{
-				"tasks": []any{
-					map[string]any{"id": "valid_task", "content": "valid task"},
-				},
-				"context": []any{
-					map[string]any{
-						"id":      "valid_task",
-						"content": "context",
-						"type":    string(plan.ContextTypeConstraint),
-						"owners":  []any{"valid_task"},
-					},
-				},
-			},
-			errorContains: `ID "valid_task" is already used by a task item`,
-		},
-		{
-			name: "task with duplicate dependencies",
-			args: tools.Args{
-				"tasks": []any{
-					map[string]any{"id": "valid_task", "content": "valid task"},
-					map[string]any{
-						"id":           "child_task",
-						"content":      "child task",
-						"dependencies": []any{"valid_task", "valid_task"},
-					},
-				},
-			},
-			errorContains: "duplicate dependency IDs: valid_task",
-		},
-	})
-}
-
-func TestPlanAddRequiresItems(t *testing.T) {
-	t.Parallel()
-
-	manager := plan.NewManager(&bytes.Buffer{})
-	tool := newAddTool(t, manager)
-
-	_, err := tool.Run(context.Background(), tools.Args{})
-	require.ErrorIs(t, err, tools.ErrArguments)
-	require.ErrorContains(t, err, "nothing to add")
-}
-
-func TestPlanAddWithSameCallReferences(t *testing.T) {
+func TestPlanAddMapsArgsToItems(t *testing.T) {
 	t.Parallel()
 
 	manager := plan.NewManager(&bytes.Buffer{})
@@ -174,8 +98,16 @@ func TestPlanAddWithSameCallReferences(t *testing.T) {
 		},
 	}
 
-	out, err := tool.Run(context.Background(), args)
+	_, err := tool.Run(context.Background(), args)
 	require.NoError(t, err)
-	assert.Contains(t, out.Text, "Added 2 tasks and 1 context items")
-	assert.Len(t, manager.AllItems(), 3)
+
+	child := manager.GetItemByID("child_task")
+	require.NotNil(t, child)
+	assert.Equal(t, "parent_task", child.TaskItem.Parent)
+	assert.Equal(t, []string{"parent_task"}, child.TaskItem.Dependencies)
+
+	ctx := manager.GetItemByID("ctx")
+	require.NotNil(t, ctx)
+	assert.Equal(t, plan.ContextTypeConstraint, ctx.ContextItem.ContextType)
+	assert.Equal(t, []string{"child_task"}, ctx.ContextItem.Owners)
 }

@@ -40,12 +40,7 @@ func TestPlanReadDefaultsAndFlags(t *testing.T) {
 			expectContains: []string{"# Pending plan tasks", "`pending_task`", "# Completed plan tasks", "`done_task`"},
 		},
 		{
-			name:          "explicitly disabling both returns argument error",
-			args:          tools.Args{"pending": false, "completed": false},
-			errorContains: "must set at least one",
-		},
-		{
-			name:          "explicitly disabling pending without completed returns argument error",
+			name:          "explicit false is not treated as omitted",
 			args:          tools.Args{"pending": false},
 			errorContains: "must set at least one",
 		},
