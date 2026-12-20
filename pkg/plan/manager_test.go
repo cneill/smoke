@@ -582,7 +582,7 @@ func TestManagerApplyItemsRejectsDependencyCycleInBatch(t *testing.T) {
 	}
 
 	err := mgr.ApplyItems(batch)
-	require.ErrorContains(t, err, "item at index 1")
+	require.ErrorContains(t, err, `task "task_b"`)
 	require.ErrorContains(t, err, `dependency ID "task_a" would create a cycle with task "task_b"`)
 
 	assert.Len(t, mgr.AllItems(), 2, "failed batch should not apply any items")
@@ -808,6 +808,136 @@ func TestManagerApplyItems(t *testing.T) {
 	require.NoError(t, mgr.ApplyItems(validBatch))
 	assert.Len(t, mgr.AllItems(), 4)
 	assert.Greater(t, buf.Len(), initialBufLen)
+}
+
+func TestManagerRejectsObsoleteTaskReferences(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := createTestManager(t)
+	require.NoError(t, mgr.ApplyItems([]*plan.ItemUnion{
+		plan.NewTaskItem("obsolete_task", "obsolete task", plan.OperationAdd).ToUnion(),
+		plan.NewTaskItem("done_task", "done task", plan.OperationAdd).ToUnion(),
+		plan.NewTaskItem("active_task", "active task", plan.OperationAdd).ToUnion(),
+		plan.NewContextItem(plan.ContextTypeDecision, "decision", plan.OperationAdd).
+			SetID("existing_ctx").SetOwners("active_task").ToUnion(),
+		plan.NewCompletionItem("no longer needed", "obsolete_task").
+			SetStatus(plan.CompletionStatusObsolete).ToUnion(),
+		plan.NewCompletionItem("completed", "done_task").
+			SetStatus(plan.CompletionStatusSuccess).ToUnion(),
+	}))
+
+	tests := []struct {
+		name          string
+		item          *plan.ItemUnion
+		errorContains string
+	}{
+		{
+			name:          "add task with obsolete parent",
+			item:          plan.NewTaskItem("child_of_obsolete", "child", plan.OperationAdd).SetParent("obsolete_task").ToUnion(),
+			errorContains: `parent ID "obsolete_task" is an obsolete task`,
+		},
+		{
+			name:          "update task with obsolete parent",
+			item:          plan.NewTaskItem("active_task", "active task", plan.OperationUpdate).SetParent("obsolete_task").ToUnion(),
+			errorContains: `parent ID "obsolete_task" is an obsolete task`,
+		},
+		{
+			name:          "add task with obsolete dependency",
+			item:          plan.NewTaskItem("dep_on_obsolete", "dep", plan.OperationAdd).SetDependencies("obsolete_task").ToUnion(),
+			errorContains: `dependency ID "obsolete_task" is an obsolete task`,
+		},
+		{
+			name:          "update task with obsolete dependency",
+			item:          plan.NewTaskItem("active_task", "active task", plan.OperationUpdate).SetDependencies("obsolete_task").ToUnion(),
+			errorContains: `dependency ID "obsolete_task" is an obsolete task`,
+		},
+		{
+			name: "add context with obsolete owner",
+			item: plan.NewContextItem(plan.ContextTypeConstraint, "note", plan.OperationAdd).
+				SetID("ctx_obsolete_owner").SetOwners("obsolete_task").ToUnion(),
+			errorContains: `owner ID "obsolete_task" is an obsolete task`,
+		},
+		{
+			name: "update context with obsolete owner",
+			item: plan.NewContextItem(plan.ContextTypeDecision, "decision", plan.OperationUpdate).
+				SetID("existing_ctx").SetOwners("obsolete_task").ToUnion(),
+			errorContains: `owner ID "obsolete_task" is an obsolete task`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := mgr.ValidateItems([]*plan.ItemUnion{test.item})
+			require.ErrorContains(t, err, test.errorContains)
+		})
+	}
+
+	// Completed (success) tasks remain valid targets for parent, dependencies, and context owners.
+	require.NoError(t, mgr.ValidateItems([]*plan.ItemUnion{
+		plan.NewTaskItem("child_of_done", "child", plan.OperationAdd).SetParent("done_task").ToUnion(),
+		plan.NewTaskItem("dep_on_done", "dep", plan.OperationAdd).SetDependencies("done_task").ToUnion(),
+		plan.NewContextItem(plan.ContextTypeReference, "ref", plan.OperationAdd).
+			SetID("ctx_done_owner").SetOwners("done_task").ToUnion(),
+	}))
+}
+
+func TestManagerBatchErrorIdentification(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		batch         []*plan.ItemUnion
+		errorContains string
+	}{
+		{
+			name: "identifies failing task by type and ID",
+			batch: []*plan.ItemUnion{
+				plan.NewTaskItem("ok_task", "ok", plan.OperationAdd).ToUnion(),
+				plan.NewTaskItem("bad_task", "bad", plan.OperationAdd).SetParent("ghost").ToUnion(),
+			},
+			errorContains: `task "bad_task":`,
+		},
+		{
+			name: "identifies failing context by type and ID",
+			batch: []*plan.ItemUnion{
+				plan.NewTaskItem("ok_task", "ok", plan.OperationAdd).ToUnion(),
+				plan.NewContextItem(plan.ContextTypeConstraint, "bad", plan.OperationAdd).
+					SetID("bad_ctx").
+					SetOwners("ghost").
+					ToUnion(),
+			},
+			errorContains: `context "bad_ctx":`,
+		},
+		{
+			name: "falls back to index when item ID is empty",
+			batch: []*plan.ItemUnion{
+				plan.NewTaskItem("ok_task", "ok", plan.OperationAdd).ToUnion(),
+				plan.NewTaskItem("", "missing id", plan.OperationAdd).ToUnion(),
+			},
+			errorContains: "item at index 1:",
+		},
+		{
+			name: "falls back to index when item is nil",
+			batch: []*plan.ItemUnion{
+				plan.NewTaskItem("ok_task", "ok", plan.OperationAdd).ToUnion(),
+				nil,
+			},
+			errorContains: "item at index 1:",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			mgr, _ := createTestManager(t)
+			err := mgr.ApplyItems(test.batch)
+			require.ErrorContains(t, err, test.errorContains)
+			assert.Empty(t, mgr.AllItems(), "failed batch should not apply any items")
+		})
+	}
 }
 
 // Concurrency Tests

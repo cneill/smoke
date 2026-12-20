@@ -461,11 +461,24 @@ func (m *Manager) simulateItemsLocked(items []*ItemUnion) (*Manager, error) {
 
 	for idx, item := range items {
 		if err := shadow.HandleItem(item); err != nil {
-			return nil, fmt.Errorf("item at index %d: %w", idx, err)
+			return nil, fmt.Errorf("%s: %w", batchItemLabel(idx, item), err)
 		}
 	}
 
 	return shadow, nil
+}
+
+func batchItemLabel(idx int, item *ItemUnion) string {
+	if item != nil {
+		itemType := item.Type()
+		itemID := item.ID()
+
+		if itemType != ItemTypeUnknown && itemID != "" {
+			return fmt.Sprintf("%s %q", itemType, itemID)
+		}
+	}
+
+	return fmt.Sprintf("item at index %d", idx)
 }
 
 func (m *Manager) latestIdx(id string) int {
@@ -567,7 +580,14 @@ func (m *Manager) validateItemRefs(item *ItemUnion) error {
 	return nil
 }
 
-// validateContextItem ensures that all owners declared on a ContextItem are existing tasks.
+func (m *Manager) isTaskObsolete(id string) bool {
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	return m.completed[id] == CompletionStatusObsolete
+}
+
+// validateContextItem ensures that all owners declared on a ContextItem are existing, non-obsolete tasks.
 func (m *Manager) validateContextItem(item *ContextItem) error {
 	missingOwnerIDs := []string{}
 
@@ -581,6 +601,10 @@ func (m *Manager) validateContextItem(item *ContextItem) error {
 
 		if owner.Type() != ItemTypeTask {
 			return fmt.Errorf("owner ID %q belongs to a %s item, not a task", ownerID, owner.Type())
+		}
+
+		if m.isTaskObsolete(ownerID) {
+			return fmt.Errorf("owner ID %q is an obsolete task", ownerID)
 		}
 	}
 
@@ -601,8 +625,8 @@ func (m *Manager) validateTaskItem(item *TaskItem) error {
 	return m.validateTaskDependencies(item)
 }
 
-// validateTaskParent ensures that the parent declared on a TaskItem is an existing task and that setting it wouldn't
-// make the task an ancestor of itself. An empty parent is always valid (no parent).
+// validateTaskParent ensures that the parent declared on a TaskItem is an existing, non-obsolete task and that setting
+// it wouldn't make the task an ancestor of itself. An empty parent is always valid (no parent).
 func (m *Manager) validateTaskParent(item *TaskItem) error {
 	if item.Parent == "" {
 		return nil
@@ -621,6 +645,10 @@ func (m *Manager) validateTaskParent(item *TaskItem) error {
 		return fmt.Errorf("parent ID %q belongs to a %s item, not a task", item.Parent, parent.Type())
 	}
 
+	if m.isTaskObsolete(item.Parent) {
+		return fmt.Errorf("parent ID %q is an obsolete task", item.Parent)
+	}
+
 	for ancestor := parent; ancestor != nil; ancestor = m.GetItemByID(ancestor.TaskItem.Parent) {
 		if ancestor.Type() != ItemTypeTask {
 			break
@@ -634,8 +662,8 @@ func (m *Manager) validateTaskParent(item *TaskItem) error {
 	return nil
 }
 
-// validateTaskDependencies ensures that we have matching tasks for the dependencies declared on a TaskItem and that
-// the task doesn't depend on itself or create a dependency cycle.
+// validateTaskDependencies ensures that we have matching, non-obsolete tasks for the dependencies declared on a
+// TaskItem and that the task doesn't depend on itself or create a dependency cycle.
 func (m *Manager) validateTaskDependencies(item *TaskItem) error {
 	missingDependencyIDs := []string{}
 
@@ -653,6 +681,10 @@ func (m *Manager) validateTaskDependencies(item *TaskItem) error {
 
 		if dependency.Type() != ItemTypeTask {
 			return fmt.Errorf("dependency ID %q belongs to a %s item, not a task", dependencyID, dependency.Type())
+		}
+
+		if m.isTaskObsolete(dependencyID) {
+			return fmt.Errorf("dependency ID %q is an obsolete task", dependencyID)
 		}
 
 		if m.dependsOn(dependencyID, item.ID) {

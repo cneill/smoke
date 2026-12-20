@@ -34,8 +34,8 @@ func (p *PlanCompletion) Description() string {
 	examples := tools.CollectExamples(p.Examples()...)
 
 	return "Record completion status and a brief note for one or more task IDs. Does not cascade between parents " +
-		"and subtasks—list every task ID to update. Calling this again on a previously failed or partial task " +
-		"updates its status." + examples
+		"and subtasks—list every task ID to update. Calling this again on any task supersedes its previous " +
+		"status." + examples
 }
 
 func (p *PlanCompletion) SetPlanManager(manager *plan.Manager) { p.PlanManager = manager }

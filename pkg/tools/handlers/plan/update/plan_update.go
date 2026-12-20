@@ -42,10 +42,11 @@ func (p *PlanUpdate) Name() string { return tools.NamePlanUpdate }
 func (p *PlanUpdate) Description() string {
 	examples := tools.CollectExamples(p.Examples()...)
 
-	return "Update existing tasks and/or context items by ID. Omitted fields keep their current values. " +
-		"Pass \"\" for `parent_id` to detach a task, or `[]` for `dependencies`/`owners` to clear them. IDs must " +
-		"be non-empty, contain no whitespace, and each ID may appear at most once per call; task and context IDs " +
-		"share a single namespace." + examples
+	return "Update existing tasks and/or context items by ID. Updates are validated and applied in order " +
+		"(tasks first, then context), so clear conflicting parent/dependency links before introducing new ones. " +
+		"Omitted fields keep their current values. Pass \"\" for `parent_id` to detach a task, or `[]` for " +
+		"`dependencies`/`owners` to clear them. IDs must be non-empty, contain no whitespace, and each ID may " +
+		"appear at most once per call; task and context IDs share a single namespace." + examples
 }
 
 func (p *PlanUpdate) SetPlanManager(manager *plan.Manager) { p.PlanManager = manager }
@@ -146,7 +147,7 @@ func (p *PlanUpdate) Params() tools.Params {
 				{
 					Key: ParamContextOwners,
 					Description: "Full replacement list of task IDs this context applies to (pass [] to orphan: " +
-						"hidden from the plan forever; no duplicates).",
+						"hidden from plan_read, but ID stays reserved and can be re-attached via plan_update; no duplicates).",
 					Type:     tools.ParamTypeArray,
 					ItemType: tools.ParamTypeString,
 					Required: false,

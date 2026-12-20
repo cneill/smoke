@@ -66,11 +66,11 @@ func TestManagerRenderStatusesAndDeps(t *testing.T) {
 	assert.NotContains(t, pendingOut, "# Completed plan tasks")
 	assert.Contains(t, pendingOut, "`t_failed`")
 	assert.Contains(t, pendingOut, "status=failed")
-	assert.Contains(t, pendingOut, "depends_on=t_done")
+	assert.Contains(t, pendingOut, "depends_on=t_done [success]")
 	assert.Contains(t, pendingOut, "**Completion (failed, 2026-12-20 02:34:00):** missing api key")
 	assert.NotContains(t, pendingOut, "status=pending")
 	assert.Contains(t, pendingOut, "`t_pending`")
-	assert.Contains(t, pendingOut, "depends_on=t_done, t_failed")
+	assert.Contains(t, pendingOut, "depends_on=t_done [success], t_failed")
 	assert.NotContains(t, pendingOut, "`t_obsolete`")
 	assert.NotContains(t, pendingOut, "finished task")
 
@@ -285,7 +285,15 @@ func TestManagerRenderMixedStatusSubtasks(t *testing.T) {
 		{
 			name:                    "pending child of completed parent",
 			parentStatus:            plan.CompletionStatusSuccess,
-			expectPendingContains:   []string{"`child_task`", "parent=parent_task"},
+			expectPendingContains:   []string{"`child_task`", "parent=parent_task [success]"},
+			expectPendingExcludes:   []string{"`parent_task`"},
+			expectCompletedContains: []string{"`parent_task`"},
+			expectCompletedExcludes: []string{"`child_task`", "parent=parent_task"},
+		},
+		{
+			name:                    "pending child of obsolete parent",
+			parentStatus:            plan.CompletionStatusObsolete,
+			expectPendingContains:   []string{"`child_task`", "parent=parent_task [obsolete]"},
 			expectPendingExcludes:   []string{"`parent_task`"},
 			expectCompletedContains: []string{"`parent_task`"},
 			expectCompletedExcludes: []string{"`child_task`", "parent=parent_task"},
@@ -333,4 +341,88 @@ func TestManagerRenderMixedStatusSubtasks(t *testing.T) {
 			assertRenderSection(t, completedSection, test.expectCompletedContains, test.expectCompletedExcludes)
 		})
 	}
+}
+
+func TestManagerRenderObsoleteDependencyAnnotation(t *testing.T) {
+	t.Parallel()
+
+	mgr := plan.NewManager(&bytes.Buffer{})
+	require.NoError(t, mgr.ApplyItems([]*plan.ItemUnion{
+		plan.NewTaskItem("t_old", "old task", plan.OperationAdd).ToUnion(),
+		plan.NewTaskItem("t_next", "next task", plan.OperationAdd).SetDependencies("t_old").ToUnion(),
+		plan.NewCompletionItem("dropped", "t_old").SetStatus(plan.CompletionStatusObsolete).ToUnion(),
+	}))
+
+	out := mgr.Render(plan.RenderOpts{Pending: true})
+	assert.Contains(t, out, "depends_on=t_old [obsolete]")
+}
+
+func TestManagerRenderMultilineContent(t *testing.T) {
+	t.Parallel()
+
+	t1Time := time.Date(2026, time.December, 20, 1, 0, 0, 0, time.UTC)
+	t2Time := time.Date(2026, time.December, 20, 2, 0, 0, 0, time.UTC)
+
+	mgr := plan.NewManager(&bytes.Buffer{})
+
+	parent := plan.NewTaskItem("t_parent", "parent line 1\nparent line 2", plan.OperationAdd)
+	parent.Time = t1Time
+	require.NoError(t, mgr.HandleItem(parent.ToUnion()))
+
+	child := plan.NewTaskItem("t_child", "child line 1\nchild line 2", plan.OperationAdd).SetParent("t_parent")
+	child.Time = t1Time
+	require.NoError(t, mgr.HandleItem(child.ToUnion()))
+
+	ctxItem := plan.NewContextItem(plan.ContextTypeDecision, "ctx line 1\n\nctx line 3", plan.OperationAdd).
+		SetID("ctx_multi").
+		SetOwners("t_parent")
+	ctxItem.Time = t1Time
+	require.NoError(t, mgr.HandleItem(ctxItem.ToUnion()))
+
+	require.NoError(t, mgr.HandleItem(
+		newTimedCompletion(t, t1Time, "attempt 1 line 1\nattempt 1 line 2", plan.CompletionStatusFailed, "t_parent"),
+	))
+	require.NoError(t, mgr.HandleItem(
+		newTimedCompletion(t, t2Time, "attempt 2 line 1\nattempt 2 line 2", plan.CompletionStatusPartial, "t_parent"),
+	))
+
+	out := mgr.Render(plan.RenderOpts{Pending: true})
+
+	assert.Contains(t, out, "* `t_parent` (added 2026-12-20 01:00:00; status=partial): parent line 1\n\tparent line 2\n")
+	assert.Contains(t, out, "\t* **Completion (partial, 2026-12-20 02:00:00):** attempt 2 line 1\n\t\tattempt 2 line 2\n")
+	assert.Contains(t, out, "\t\t* `ctx_multi` (type=decision; added 2026-12-20 01:00:00): ctx line 1\n\n\t\t\tctx line 3\n")
+	assert.Contains(t, out, "\t\t* `t_child` (added 2026-12-20 01:00:00): child line 1\n\t\t\tchild line 2\n")
+	assert.Contains(t, out, "* `t_parent` (attempted 2026-12-20 01:00:00; status=failed): attempt 1 line 1\n\tattempt 1 line 2\n")
+}
+
+func TestManagerRenderSharedContextDeduplication(t *testing.T) {
+	t.Parallel()
+
+	added := time.Date(2026, time.December, 20, 1, 0, 0, 0, time.UTC)
+
+	mgr := plan.NewManager(&bytes.Buffer{})
+	require.NoError(t, mgr.ApplyItems([]*plan.ItemUnion{
+		plan.NewTaskItem("t_first", "first pending", plan.OperationAdd).ToUnion(),
+		plan.NewTaskItem("t_second", "second pending", plan.OperationAdd).ToUnion(),
+		plan.NewTaskItem("t_done", "completed task", plan.OperationAdd).ToUnion(),
+	}))
+
+	shared := plan.NewContextItem(plan.ContextTypeConstraint, "shared constraint body", plan.OperationAdd).
+		SetID("ctx_shared").
+		SetOwners("t_first", "t_second", "t_done")
+	shared.Time = added
+	require.NoError(t, mgr.HandleItem(shared.ToUnion()))
+	require.NoError(t, mgr.HandleItem(
+		newTimedCompletion(t, added, "done", plan.CompletionStatusSuccess, "t_done"),
+	))
+
+	bothOut := mgr.Render(plan.RenderOpts{Pending: true, Completed: true})
+	assert.Equal(t, 1, strings.Count(bothOut, "shared constraint body"), bothOut)
+	assert.Equal(t, 2, strings.Count(bothOut, "`ctx_shared` (see above)"), bothOut)
+	assert.Contains(t, bothOut, "`ctx_shared` (type=constraint; added 2026-12-20 01:00:00): shared constraint body")
+
+	// A separate Render call starts fresh and still renders the full body on first appearance.
+	completedOnlyOut := mgr.Render(plan.RenderOpts{Completed: true})
+	assert.Equal(t, 1, strings.Count(completedOnlyOut, "shared constraint body"), completedOnlyOut)
+	assert.NotContains(t, completedOnlyOut, "(see above)")
 }

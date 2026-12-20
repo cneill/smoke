@@ -15,15 +15,16 @@ type RenderOpts struct {
 func (m *Manager) Render(opts RenderOpts) string {
 	builder := &strings.Builder{}
 	renderedIDs := map[string]struct{}{}
+	seenContext := map[string]struct{}{}
 
 	if opts.Pending {
-		for id := range m.printPendingTasks(builder) {
+		for id := range m.printPendingTasks(builder, seenContext) {
 			renderedIDs[id] = struct{}{}
 		}
 	}
 
 	if opts.Completed {
-		for id := range m.printCompletedTasks(builder) {
+		for id := range m.printCompletedTasks(builder, seenContext) {
 			renderedIDs[id] = struct{}{}
 		}
 	}
@@ -33,7 +34,7 @@ func (m *Manager) Render(opts RenderOpts) string {
 	return builder.String()
 }
 
-func (m *Manager) printPendingTasks(builder *strings.Builder) map[string]struct{} {
+func (m *Manager) printPendingTasks(builder *strings.Builder, seenContext map[string]struct{}) map[string]struct{} {
 	pending := m.GetPendingTasks()
 	if len(pending) == 0 {
 		return nil
@@ -51,13 +52,13 @@ func (m *Manager) printPendingTasks(builder *strings.Builder) map[string]struct{
 			continue
 		}
 
-		m.printNested(task, 0, pendingIDs, builder)
+		m.printNested(task, 0, pendingIDs, seenContext, builder)
 	}
 
 	return pendingIDs
 }
 
-func (m *Manager) printCompletedTasks(builder *strings.Builder) map[string]struct{} {
+func (m *Manager) printCompletedTasks(builder *strings.Builder, seenContext map[string]struct{}) map[string]struct{} {
 	completed := m.completedTasks()
 	if len(completed) == 0 {
 		return nil
@@ -75,7 +76,7 @@ func (m *Manager) printCompletedTasks(builder *strings.Builder) map[string]struc
 			continue
 		}
 
-		m.printNested(task, 0, completedIDs, builder)
+		m.printNested(task, 0, completedIDs, seenContext, builder)
 	}
 
 	return completedIDs
@@ -119,30 +120,35 @@ func (m *Manager) printCompletionHistory(renderedIDs map[string]struct{}, builde
 		fmt.Fprintf(
 			builder,
 			"* `%s` (attempted %s; status=%s): %s\n",
-			past.taskID, past.attempt.Time.Format(time.DateTime), past.attempt.Status, past.attempt.Content,
+			past.taskID, past.attempt.Time.Format(time.DateTime), past.attempt.Status,
+			formatMultiline(past.attempt.Content, "\t"),
 		)
 	}
 }
 
-func (m *Manager) printNested(task *TaskItem, indent int, visible map[string]struct{}, builder *strings.Builder) {
+func (m *Manager) printNested(
+	task *TaskItem, indent int, visible map[string]struct{}, seenContext map[string]struct{}, builder *strings.Builder,
+) {
 	spacing := strings.Repeat("\t", indent)
 	comp := m.GetLatestCompletionFor(task.ID)
 	includeParent := indent == 0 && task.Parent != ""
 
 	fmt.Fprintf(
 		builder, "%s* `%s`%s: %s\n",
-		spacing, task.ID, metaSuffix(m.taskMeta(task, comp, includeParent)), task.Content,
+		spacing, task.ID, metaSuffix(m.taskMeta(task, comp, includeParent)),
+		formatMultiline(task.Content, spacing+"\t"),
 	)
 
 	if comp != nil {
 		fmt.Fprintf(
 			builder, "%s\t* **Completion (%s, %s):** %s\n",
-			spacing, comp.Status, comp.Time.Format(time.DateTime), comp.Content,
+			spacing, comp.Status, comp.Time.Format(time.DateTime),
+			formatMultiline(comp.Content, spacing+"\t\t"),
 		)
 	}
 
-	m.printTaskContext(task, spacing, builder)
-	m.printNestedChildren(task, indent, visible, builder)
+	m.printTaskContext(task, spacing, seenContext, builder)
+	m.printNestedChildren(task, indent, visible, seenContext, builder)
 }
 
 func (m *Manager) taskMeta(task *TaskItem, comp *CompletionItem, includeParent bool) string {
@@ -153,14 +159,46 @@ func (m *Manager) taskMeta(task *TaskItem, comp *CompletionItem, includeParent b
 	}
 
 	if includeParent {
-		metaParts = append(metaParts, "parent="+task.Parent)
+		metaParts = append(metaParts, "parent="+m.formatTaskRef(task.Parent))
 	}
 
 	if len(task.Dependencies) > 0 {
-		metaParts = append(metaParts, "depends_on="+strings.Join(task.Dependencies, ", "))
+		deps := make([]string, len(task.Dependencies))
+		for idx, depID := range task.Dependencies {
+			deps[idx] = m.formatTaskRef(depID)
+		}
+
+		metaParts = append(metaParts, "depends_on="+strings.Join(deps, ", "))
 	}
 
 	return strings.Join(metaParts, "; ")
+}
+
+func (m *Manager) formatTaskRef(id string) string {
+	m.itemMutex.RLock()
+	status, ok := m.completed[id]
+	m.itemMutex.RUnlock()
+
+	if ok && isTerminalStatus(status) {
+		return fmt.Sprintf("%s [%s]", id, status)
+	}
+
+	return id
+}
+
+func formatMultiline(content, continuationIndent string) string {
+	if !strings.Contains(content, "\n") {
+		return content
+	}
+
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	for idx := 1; idx < len(lines); idx++ {
+		if lines[idx] != "" {
+			lines[idx] = continuationIndent + lines[idx]
+		}
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 func (m *Manager) contextMeta(contextItem *ContextItem) string {
@@ -192,7 +230,9 @@ func metaSuffix(meta string) string {
 	return " (" + meta + ")"
 }
 
-func (m *Manager) printTaskContext(task *TaskItem, spacing string, builder *strings.Builder) {
+func (m *Manager) printTaskContext(
+	task *TaskItem, spacing string, seenContext map[string]struct{}, builder *strings.Builder,
+) {
 	context := m.GetContextFor(task.ID)
 	if len(context) == 0 {
 		return
@@ -201,14 +241,25 @@ func (m *Manager) printTaskContext(task *TaskItem, spacing string, builder *stri
 	fmt.Fprintf(builder, "%s\t* **Context for `%s`:**\n", spacing, task.ID)
 
 	for _, contextItem := range context {
+		if _, seen := seenContext[contextItem.ID]; seen {
+			fmt.Fprintf(builder, "%s\t\t* `%s` (see above)\n", spacing, contextItem.ID)
+
+			continue
+		}
+
+		seenContext[contextItem.ID] = struct{}{}
+
 		fmt.Fprintf(
 			builder, "%s\t\t* `%s`%s: %s\n",
-			spacing, contextItem.ID, metaSuffix(m.contextMeta(contextItem)), contextItem.Content,
+			spacing, contextItem.ID, metaSuffix(m.contextMeta(contextItem)),
+			formatMultiline(contextItem.Content, spacing+"\t\t\t"),
 		)
 	}
 }
 
-func (m *Manager) printNestedChildren(task *TaskItem, indent int, visible map[string]struct{}, builder *strings.Builder) {
+func (m *Manager) printNestedChildren(
+	task *TaskItem, indent int, visible map[string]struct{}, seenContext map[string]struct{}, builder *strings.Builder,
+) {
 	children := m.GetChildrenFor(task.ID)
 	if len(children) == 0 {
 		return
@@ -230,6 +281,6 @@ func (m *Manager) printNestedChildren(task *TaskItem, indent int, visible map[st
 	fmt.Fprintf(builder, "%s\t* **Children for `%s`:**\n", spacing, task.ID)
 
 	for _, child := range visibleChildren {
-		m.printNested(child, indent+2, visible, builder)
+		m.printNested(child, indent+2, visible, seenContext, builder)
 	}
 }
