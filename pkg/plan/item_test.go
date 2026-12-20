@@ -24,9 +24,23 @@ func TestBaseItem_OK(t *testing.T) {
 			errorContains: "missing base item properties",
 		},
 		{
-			name:          "missing ID",
+			name:          "empty ID",
 			baseItem:      &plan.BaseItem{},
-			errorContains: "missing ID",
+			errorContains: `invalid ID ""`,
+		},
+		{
+			name: "whitespace-only ID",
+			baseItem: &plan.BaseItem{
+				ID: "   ", ItemType: plan.ItemTypeTask, Operation: plan.OperationAdd,
+			},
+			errorContains: `invalid ID "   "`,
+		},
+		{
+			name: "ID containing whitespace",
+			baseItem: &plan.BaseItem{
+				ID: "task 1", ItemType: plan.ItemTypeTask, Operation: plan.OperationAdd,
+			},
+			errorContains: `invalid ID "task 1"`,
 		},
 		{
 			name:          "unknown item type",

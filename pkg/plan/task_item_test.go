@@ -42,6 +42,23 @@ func TestTaskItem_OK(t *testing.T) {
 			errorContains: "missing content",
 		},
 		{
+			name:          "blank ID",
+			input:         plan.NewTaskItem("   ", "task content", plan.OperationAdd),
+			errorContains: `invalid ID "   "`,
+		},
+		{
+			name: "duplicate dependency IDs",
+			input: plan.NewTaskItem("task1", "task content", plan.OperationAdd).
+				SetDependencies("dep1", "dep2", "dep1"),
+			errorContains: "duplicate dependency IDs: dep1",
+		},
+		{
+			name: "multiple duplicate dependency IDs",
+			input: plan.NewTaskItem("task1", "task content", plan.OperationAdd).
+				SetDependencies("dep1", "dep2", "dep2", "dep1"),
+			errorContains: "duplicate dependency IDs: dep2, dep1",
+		},
+		{
 			name:          "valid",
 			input:         plan.NewTaskItem("task1", "task content", plan.OperationAdd),
 			errorContains: "",

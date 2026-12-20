@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	smokefs "github.com/cneill/smoke/pkg/fs"
 )
@@ -161,7 +162,7 @@ func (m *Manager) HandleItem(item *ItemUnion) error {
 
 func (m *Manager) AddItem(item *ItemUnion) error {
 	if err := item.OK(); err != nil {
-		return fmt.Errorf("item error: %w", err)
+		return err
 	}
 
 	if op := item.Operation(); op != OperationAdd {
@@ -172,8 +173,8 @@ func (m *Manager) AddItem(item *ItemUnion) error {
 		return err
 	}
 
-	if existing := m.GetItemByID(item.ID()); existing != nil {
-		return fmt.Errorf("item already exists for ID %q, refusing to add duplicate", item.ID())
+	if err := m.validateItemIDUnused(item); err != nil {
+		return err
 	}
 
 	m.itemMutex.Lock()
@@ -202,7 +203,7 @@ func (m *Manager) AddItem(item *ItemUnion) error {
 
 func (m *Manager) UpdateItem(item *ItemUnion) error {
 	if err := item.OK(); err != nil {
-		return fmt.Errorf("item error: %w", err)
+		return err
 	}
 
 	if op := item.Operation(); op != OperationUpdate {
@@ -219,11 +220,11 @@ func (m *Manager) UpdateItem(item *ItemUnion) error {
 
 	existing := m.GetItemByID(item.ID())
 	if existing == nil {
-		return fmt.Errorf("item with ID %q does not exist to update", item.ID())
+		return fmt.Errorf("ID %q does not exist", item.ID())
 	}
 
 	if existing.Type() != item.Type() {
-		return fmt.Errorf("item with ID %q is a %s item, not a %s item", item.ID(), existing.Type(), item.Type())
+		return fmt.Errorf("ID %q is a %s item, not a %s item", item.ID(), existing.Type(), item.Type())
 	}
 
 	m.itemMutex.Lock()
@@ -306,20 +307,15 @@ func (m *Manager) GetItemByID(searchID string) *ItemUnion {
 }
 
 // GetPendingTasks returns all tasks that are not marked completed (success or obsolete).
-// Tasks marked failed or partial remain pending. Skips old versions of revised items.
+// Tasks marked failed or partial remain pending. Yields the latest version of each task, in first-add order.
 func (m *Manager) GetPendingTasks() []*TaskItem {
 	m.itemMutex.RLock()
 	defer m.itemMutex.RUnlock()
 
 	pending := []*TaskItem{}
 
-	for idx, item := range m.items {
+	for _, item := range m.orderedLatestItemsLocked() {
 		if item.Type() != ItemTypeTask {
-			continue
-		}
-
-		// skip old versions if this task has been updated by a subsequent task item
-		if latestIdx := m.latestIdx(item.ID()); latestIdx > idx {
 			continue
 		}
 
@@ -376,20 +372,15 @@ func (m *Manager) CompletionAttempts(taskID string) []*CompletionItem {
 	return attempts
 }
 
-// GetContextFor searches all ContextItems and returns the ones with owners matching 'searchID'.
+// GetContextFor searches all ContextItems and returns the ones with owners matching 'searchID', in first-add order.
 func (m *Manager) GetContextFor(searchID string) []*ContextItem {
 	m.itemMutex.RLock()
 	defer m.itemMutex.RUnlock()
 
 	allContext := []*ContextItem{}
 
-	for idx, item := range m.items {
+	for _, item := range m.orderedLatestItemsLocked() {
 		if item.Type() != ItemTypeContext {
-			continue
-		}
-
-		// skip old versions if this context has been updated by a subsequent task item
-		if latestIdx := m.latestIdx(item.ID()); latestIdx > idx {
 			continue
 		}
 
@@ -401,23 +392,19 @@ func (m *Manager) GetContextFor(searchID string) []*ContextItem {
 	return allContext
 }
 
+// GetChildrenFor returns the latest version of each task whose parent is searchID, in first-add order.
 func (m *Manager) GetChildrenFor(searchID string) []*TaskItem {
 	m.itemMutex.RLock()
 	defer m.itemMutex.RUnlock()
 
 	children := []*TaskItem{}
 
-	for idx, item := range m.items {
+	for _, item := range m.orderedLatestItemsLocked() {
 		if item.TaskItem == nil {
 			continue
 		}
 
 		if item.TaskItem.Parent == searchID {
-			// skip old versions if parent has been updated by a subsequent task item
-			if latestIdx := m.latestIdx(item.ID()); latestIdx > idx {
-				continue
-			}
-
 			children = append(children, item.TaskItem)
 		}
 	}
@@ -440,6 +427,28 @@ func (m *Manager) Teardown() error {
 	}
 
 	return nil
+}
+
+// completedTasks returns the latest version of each task with a terminal completion status, in first-add order.
+func (m *Manager) completedTasks() []*TaskItem {
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	completed := []*TaskItem{}
+
+	for _, item := range m.orderedLatestItemsLocked() {
+		if item.Type() != ItemTypeTask {
+			continue
+		}
+
+		if status, exists := m.completed[item.ID()]; !exists || !isTerminalStatus(status) {
+			continue
+		}
+
+		completed = append(completed, item.TaskItem)
+	}
+
+	return completed
 }
 
 func (m *Manager) simulateItemsLocked(items []*ItemUnion) (*Manager, error) {
@@ -472,6 +481,72 @@ func (m *Manager) latestIdx(id string) int {
 	}
 
 	return -1
+}
+
+// orderedLatestItemsLocked yields the latest version of each item, in the order the items were first added.
+func (m *Manager) orderedLatestItemsLocked() []*ItemUnion {
+	// Assumes item mutex is already locked.
+	ordered := make([]*ItemUnion, 0, len(m.items))
+	seen := make(map[string]struct{}, len(m.items))
+
+	for _, item := range m.items {
+		id := item.ID()
+
+		if _, ok := seen[id]; ok {
+			continue
+		}
+
+		seen[id] = struct{}{}
+
+		if latestIdx := m.latestIdx(id); latestIdx >= 0 {
+			ordered = append(ordered, m.items[latestIdx])
+		}
+	}
+
+	return ordered
+}
+
+// itemTimestamps returns the time the item was first added, the time of its latest version, and whether the item has
+// been revised since it was added. All times are zero if the item doesn't exist.
+func (m *Manager) itemTimestamps(id string) (time.Time, time.Time, bool) {
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	firstIdx := -1
+
+	for idx, item := range m.items {
+		if item.ID() == id {
+			firstIdx = idx
+
+			break
+		}
+	}
+
+	if firstIdx < 0 {
+		return time.Time{}, time.Time{}, false
+	}
+
+	latestIdx := max(m.latestIdx(id), firstIdx)
+
+	return m.items[firstIdx].Time(), m.items[latestIdx].Time(), latestIdx != firstIdx
+}
+
+// validateItemIDUnused ensures that the ID of a new item isn't taken by any existing item: task and context IDs share
+// a single namespace. Orphaned context items (no owners) still hold their ID, but its content can be replaced with an
+// update.
+func (m *Manager) validateItemIDUnused(item *ItemUnion) error {
+	existing := m.GetItemByID(item.ID())
+
+	switch {
+	case existing == nil:
+		return nil
+	case existing.Type() == ItemTypeContext && len(existing.ContextItem.Owners) == 0:
+		return fmt.Errorf(
+			"ID %q is already used by a context item with no owners (update it to reuse the ID)", item.ID(),
+		)
+	default:
+		return fmt.Errorf("ID %q is already used by a %s item", item.ID(), existing.Type())
+	}
 }
 
 // validateItemRefs ensures that the parent, dependency, and owner references declared on an item point at existing
@@ -560,7 +635,7 @@ func (m *Manager) validateTaskParent(item *TaskItem) error {
 }
 
 // validateTaskDependencies ensures that we have matching tasks for the dependencies declared on a TaskItem and that
-// the task doesn't depend on itself.
+// the task doesn't depend on itself or create a dependency cycle.
 func (m *Manager) validateTaskDependencies(item *TaskItem) error {
 	missingDependencyIDs := []string{}
 
@@ -579,6 +654,10 @@ func (m *Manager) validateTaskDependencies(item *TaskItem) error {
 		if dependency.Type() != ItemTypeTask {
 			return fmt.Errorf("dependency ID %q belongs to a %s item, not a task", dependencyID, dependency.Type())
 		}
+
+		if m.dependsOn(dependencyID, item.ID) {
+			return fmt.Errorf("dependency ID %q would create a cycle with task %q", dependencyID, item.ID)
+		}
 	}
 
 	if len(missingDependencyIDs) > 0 {
@@ -586,6 +665,37 @@ func (m *Manager) validateTaskDependencies(item *TaskItem) error {
 	}
 
 	return nil
+}
+
+// dependsOn reports whether taskID transitively depends on targetID. The visited set makes this terminate even if the
+// existing plan already contains a dependency cycle.
+func (m *Manager) dependsOn(taskID, targetID string) bool {
+	visited := map[string]struct{}{}
+	stack := []string{taskID}
+
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		if _, ok := visited[current]; ok {
+			continue
+		}
+
+		visited[current] = struct{}{}
+
+		if current == targetID {
+			return true
+		}
+
+		item := m.GetItemByID(current)
+		if item == nil || item.TaskItem == nil {
+			continue
+		}
+
+		stack = append(stack, item.TaskItem.Dependencies...)
+	}
+
+	return false
 }
 
 func (m *Manager) writeItems(items ...*ItemUnion) error {

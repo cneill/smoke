@@ -43,7 +43,9 @@ func (p *PlanUpdate) Description() string {
 	examples := tools.CollectExamples(p.Examples()...)
 
 	return "Update existing tasks and/or context items by ID. Omitted fields keep their current values. " +
-		"Pass \"\" for `parent_id` to detach a task, or `[]` for `dependencies`/`owners` to clear them." + examples
+		"Pass \"\" for `parent_id` to detach a task, or `[]` for `dependencies`/`owners` to clear them. IDs must " +
+		"be non-empty, contain no whitespace, and each ID may appear at most once per call; task and context IDs " +
+		"share a single namespace." + examples
 }
 
 func (p *PlanUpdate) SetPlanManager(manager *plan.Manager) { p.PlanManager = manager }
@@ -82,7 +84,7 @@ func (p *PlanUpdate) Params() tools.Params {
 			NestedParams: tools.Params{
 				{
 					Key:         ParamTasksID,
-					Description: "ID of the existing task.",
+					Description: "ID of the existing task (no whitespace).",
 					Type:        tools.ParamTypeString,
 					Required:    true,
 				},
@@ -100,7 +102,7 @@ func (p *PlanUpdate) Params() tools.Params {
 				},
 				{
 					Key:         ParamTasksDependencies,
-					Description: "Full replacement list of dependency task IDs (pass [] to clear).",
+					Description: "Full replacement list of dependency task IDs (pass [] to clear; no duplicates).",
 					Type:        tools.ParamTypeArray,
 					ItemType:    tools.ParamTypeString,
 					Required:    false,
@@ -116,7 +118,7 @@ func (p *PlanUpdate) Params() tools.Params {
 			NestedParams: tools.Params{
 				{
 					Key:         ParamContextID,
-					Description: "ID of the existing context item.",
+					Description: "ID of the existing context item (no whitespace).",
 					Type:        tools.ParamTypeString,
 					Required:    true,
 				},
@@ -142,11 +144,12 @@ func (p *PlanUpdate) Params() tools.Params {
 					Required: false,
 				},
 				{
-					Key:         ParamContextOwners,
-					Description: "Full replacement list of task IDs this context applies to (pass [] to clear/orphan).",
-					Type:        tools.ParamTypeArray,
-					ItemType:    tools.ParamTypeString,
-					Required:    false,
+					Key: ParamContextOwners,
+					Description: "Full replacement list of task IDs this context applies to (pass [] to orphan: " +
+						"hidden from the plan forever; no duplicates).",
+					Type:     tools.ParamTypeArray,
+					ItemType: tools.ParamTypeString,
+					Required: false,
 				},
 			},
 		},
@@ -164,7 +167,7 @@ func (p *PlanUpdate) Run(_ context.Context, args tools.Args) (*tools.Output, err
 	}
 
 	if len(taskItems) == 0 && len(contextItems) == 0 {
-		return nil, fmt.Errorf("no tasks or context items were provided to update")
+		return nil, fmt.Errorf("%w: nothing to update", tools.ErrArguments)
 	}
 
 	allItems := make([]*plan.ItemUnion, 0, len(taskItems)+len(contextItems))
@@ -172,7 +175,7 @@ func (p *PlanUpdate) Run(_ context.Context, args tools.Args) (*tools.Output, err
 	allItems = append(allItems, contextItems...)
 
 	if err := p.PlanManager.ApplyItems(allItems); err != nil {
-		return nil, fmt.Errorf("invalid plan update: %w", err)
+		return nil, err //nolint:wrapcheck
 	}
 
 	return &tools.Output{Text: updateOutput(taskItems, contextItems)}, nil
@@ -203,25 +206,29 @@ func (p *PlanUpdate) buildItems(args tools.Args) ([]*plan.ItemUnion, []*plan.Ite
 
 func (p *PlanUpdate) buildTasks(tasks []tools.Args) ([]*plan.ItemUnion, error) {
 	items := make([]*plan.ItemUnion, len(tasks))
-	staged := map[string]*plan.TaskItem{}
+	seenIDs := make(map[string]struct{}, len(tasks))
 
 	for taskIdx, rawTask := range tasks {
 		slog.Debug("Updating task details", "num", taskIdx, "task", rawTask)
 		id := rawTask.GetString(ParamTasksID)
 
-		existing := staged[*id]
-		if existing == nil {
-			item := p.PlanManager.GetItemByID(*id)
-			if item == nil {
-				return nil, fmt.Errorf("no existing task with the ID %q was found to update", *id)
-			}
-
-			if item.Type() != plan.ItemTypeTask {
-				return nil, fmt.Errorf("item with ID %q is a %s, not a task", *id, item.Type())
-			}
-
-			existing = item.TaskItem
+		if _, duplicate := seenIDs[*id]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate task ID %q in this call", tools.ErrArguments, *id)
 		}
+
+		seenIDs[*id] = struct{}{}
+
+		item := p.PlanManager.GetItemByID(*id)
+		switch {
+		case item == nil:
+			return nil, fmt.Errorf("%w: ID %q does not exist", tools.ErrArguments, *id)
+		case item.Type() != plan.ItemTypeTask:
+			return nil, fmt.Errorf(
+				"%w: ID %q is a %s item, not a %s item", tools.ErrArguments, *id, item.Type(), plan.ItemTypeTask,
+			)
+		}
+
+		existing := item.TaskItem
 
 		content := rawTask.GetString(ParamTasksContent)
 		if content == nil {
@@ -242,7 +249,6 @@ func (p *PlanUpdate) buildTasks(tasks []tools.Args) ([]*plan.ItemUnion, error) {
 			SetParent(*parentID).
 			SetDependencies(dependencies...)
 
-		staged[*id] = task
 		items[taskIdx] = task.ToUnion()
 	}
 
@@ -251,26 +257,30 @@ func (p *PlanUpdate) buildTasks(tasks []tools.Args) ([]*plan.ItemUnion, error) {
 
 func (p *PlanUpdate) buildContext(context []tools.Args) ([]*plan.ItemUnion, error) {
 	items := make([]*plan.ItemUnion, len(context))
-	staged := map[string]*plan.ContextItem{}
+	seenIDs := make(map[string]struct{}, len(context))
 
 	for contextIdx, rawContext := range context {
 		slog.Debug("Updating context details", "num", contextIdx, "context", rawContext)
 
 		id := rawContext.GetString(ParamContextID)
 
-		existing := staged[*id]
-		if existing == nil {
-			item := p.PlanManager.GetItemByID(*id)
-			if item == nil {
-				return nil, fmt.Errorf("no existing context item with the ID %q was found to update", *id)
-			}
-
-			if item.Type() != plan.ItemTypeContext {
-				return nil, fmt.Errorf("item with ID %q is a %s, not a context item", *id, item.Type())
-			}
-
-			existing = item.ContextItem
+		if _, duplicate := seenIDs[*id]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate context ID %q in this call", tools.ErrArguments, *id)
 		}
+
+		seenIDs[*id] = struct{}{}
+
+		item := p.PlanManager.GetItemByID(*id)
+		switch {
+		case item == nil:
+			return nil, fmt.Errorf("%w: ID %q does not exist", tools.ErrArguments, *id)
+		case item.Type() != plan.ItemTypeContext:
+			return nil, fmt.Errorf(
+				"%w: ID %q is a %s item, not a %s item", tools.ErrArguments, *id, item.Type(), plan.ItemTypeContext,
+			)
+		}
+
+		existing := item.ContextItem
 
 		contextType := rawContext.GetString(ParamContextType)
 		if contextType == nil {
@@ -292,7 +302,6 @@ func (p *PlanUpdate) buildContext(context []tools.Args) ([]*plan.ItemUnion, erro
 			SetID(*id).
 			SetOwners(owners...)
 
-		staged[*id] = contextItem
 		items[contextIdx] = contextItem.ToUnion()
 	}
 

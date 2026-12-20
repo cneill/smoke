@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/cneill/smoke/pkg/utils"
 )
@@ -171,6 +173,19 @@ func (i *ItemUnion) ID() string {
 	}
 }
 
+func (i *ItemUnion) Time() time.Time {
+	switch i.Type() { //nolint:exhaustive
+	case ItemTypeCompletion:
+		return i.CompletionItem.Time
+	case ItemTypeContext:
+		return i.ContextItem.Time
+	case ItemTypeTask:
+		return i.TaskItem.Time
+	default:
+		return time.Time{}
+	}
+}
+
 type ItemType string
 
 const (
@@ -215,8 +230,8 @@ func (b *BaseItem) OK() error {
 	switch {
 	case b == nil:
 		return fmt.Errorf("missing base item properties")
-	case b.ID == "":
-		return fmt.Errorf("missing ID")
+	case b.ID == "" || strings.ContainsFunc(b.ID, unicode.IsSpace):
+		return fmt.Errorf("invalid ID %q: must be non-empty and contain no whitespace", b.ID)
 	case b.ItemType == ItemTypeUnknown:
 		return ErrUnknownItemType
 	case !slices.Contains(allOperations(), b.Operation):
@@ -224,4 +239,24 @@ func (b *BaseItem) OK() error {
 	}
 
 	return nil
+}
+
+// duplicateIDs returns the IDs that appear more than once in ids, in the order they were first duplicated.
+func duplicateIDs(ids []string) []string {
+	seen := make(map[string]struct{}, len(ids))
+	duplicates := []string{}
+
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			if !slices.Contains(duplicates, id) {
+				duplicates = append(duplicates, id)
+			}
+
+			continue
+		}
+
+		seen[id] = struct{}{}
+	}
+
+	return duplicates
 }

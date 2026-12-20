@@ -52,6 +52,11 @@ func TestCompletionItem_OK(t *testing.T) {
 			errorContains: "missing task IDs",
 		},
 		{
+			name:          "duplicate task IDs",
+			input:         plan.NewCompletionItem("completed", "task1", "task2", "task1"),
+			errorContains: "duplicate task IDs: task1",
+		},
+		{
 			name:          "valid",
 			input:         plan.NewCompletionItem("completed", "task1"),
 			errorContains: "",

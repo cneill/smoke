@@ -43,7 +43,9 @@ func (p *PlanAdd) Description() string {
 
 	return "Add tasks/subtasks and/or context items to the plan. Use subtasks for work spanning multiple " +
 		"files/functions extensively; consolidate small related edits into one task. Tasks are processed in order, " +
-		"so any ID referenced by `parent_id` or `dependencies` must already exist or appear earlier in the same call." +
+		"so any ID referenced by `parent_id` or `dependencies` must already exist or appear earlier in the same call. " +
+		"Task and context IDs share a single namespace (an ID may be used only once across both item types); IDs " +
+		"must be non-empty, contain no whitespace, and appear at most once per list." +
 		examples
 }
 
@@ -95,7 +97,7 @@ func (p *PlanAdd) Params() tools.Params {
 			NestedParams: tools.Params{
 				{
 					Key:         ParamTasksID,
-					Description: "Short, unique task ID.",
+					Description: "Short, unique task ID (no whitespace; shared namespace with context IDs).",
 					Type:        tools.ParamTypeString,
 					Required:    true,
 				},
@@ -114,7 +116,7 @@ func (p *PlanAdd) Params() tools.Params {
 				},
 				{
 					Key:         ParamTasksDependencies,
-					Description: "IDs of tasks that must be completed before this task.",
+					Description: "IDs of tasks that must be completed before this task (no duplicates).",
 					Type:        tools.ParamTypeArray,
 					ItemType:    tools.ParamTypeString,
 					Required:    false,
@@ -130,7 +132,7 @@ func (p *PlanAdd) Params() tools.Params {
 			NestedParams: tools.Params{
 				{
 					Key:         ParamContextID,
-					Description: "Short, unique context ID.",
+					Description: "Short, unique context ID (no whitespace; shared namespace with task IDs).",
 					Type:        tools.ParamTypeString,
 					Required:    true,
 				},
@@ -157,7 +159,7 @@ func (p *PlanAdd) Params() tools.Params {
 				},
 				{
 					Key:         ParamContextOwners,
-					Description: "Task IDs this context applies to (must exist or be added in the same call).",
+					Description: "Task IDs this context applies to (at least one, no duplicates; must already exist or be in this call).",
 					Type:        tools.ParamTypeArray,
 					ItemType:    tools.ParamTypeString,
 					Required:    true,
@@ -182,12 +184,7 @@ func (p *PlanAdd) Run(_ context.Context, args tools.Args) (*tools.Output, error)
 	}
 
 	if context := args.GetArgsObjectSlice(ParamContext); context != nil {
-		var err error
-
-		contextItems, err = p.buildContext(context)
-		if err != nil {
-			return nil, err
-		}
+		contextItems = p.buildContext(context)
 	}
 
 	allItems := make([]*plan.ItemUnion, 0, len(taskItems)+len(contextItems))
@@ -195,11 +192,11 @@ func (p *PlanAdd) Run(_ context.Context, args tools.Args) (*tools.Output, error)
 	allItems = append(allItems, contextItems...)
 
 	if len(allItems) == 0 {
-		return nil, fmt.Errorf("no valid tasks or context items were found in this tool call")
+		return nil, fmt.Errorf("%w: nothing to add", tools.ErrArguments)
 	}
 
 	if err := p.PlanManager.ApplyItems(allItems); err != nil {
-		return nil, fmt.Errorf("invalid plan add: %w", err)
+		return nil, err //nolint:wrapcheck
 	}
 
 	output := &tools.Output{
@@ -235,7 +232,7 @@ func (p *PlanAdd) buildTasks(tasks []tools.Args) []*plan.ItemUnion {
 	return items
 }
 
-func (p *PlanAdd) buildContext(context []tools.Args) ([]*plan.ItemUnion, error) {
+func (p *PlanAdd) buildContext(context []tools.Args) []*plan.ItemUnion {
 	items := make([]*plan.ItemUnion, len(context))
 
 	for contextIdx, rawContext := range context {
@@ -245,10 +242,6 @@ func (p *PlanAdd) buildContext(context []tools.Args) ([]*plan.ItemUnion, error) 
 		id := rawContext.GetString(ParamContextID)
 		owners := rawContext.GetStringSlice(ParamContextOwners)
 
-		if len(owners) == 0 {
-			return nil, fmt.Errorf("context item %q must specify at least one owner", *id)
-		}
-
 		contextItem := plan.NewContextItem(plan.ContextType(*rawContextType), *content, plan.OperationAdd).
 			SetOwners(owners...).
 			SetID(*id)
@@ -256,5 +249,5 @@ func (p *PlanAdd) buildContext(context []tools.Args) ([]*plan.ItemUnion, error) 
 		items[contextIdx] = contextItem.ToUnion()
 	}
 
-	return items, nil
+	return items
 }

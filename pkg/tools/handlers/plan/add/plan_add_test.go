@@ -25,14 +25,33 @@ func newAddTool(t *testing.T, manager *plan.Manager) tools.Tool {
 	return tool
 }
 
+type planAddErrorTest struct {
+	name          string
+	args          tools.Args
+	errorContains string
+}
+
+func runPlanAddErrorTests(t *testing.T, tests []planAddErrorTest) {
+	t.Helper()
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager := plan.NewManager(&bytes.Buffer{})
+			tool := newAddTool(t, manager)
+
+			_, err := tool.Run(context.Background(), test.args)
+			require.ErrorContains(t, err, test.errorContains)
+			assert.Empty(t, manager.AllItems(), "failed batch should not add any items")
+		})
+	}
+}
+
 func TestPlanAddRejectsInvalidBatchAtomically(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name          string
-		args          tools.Args
-		errorContains string
-	}{
+	runPlanAddErrorTests(t, []planAddErrorTest{
 		{
 			name: "task with unknown parent",
 			args: tools.Args{
@@ -75,22 +94,58 @@ func TestPlanAddRejectsInvalidBatchAtomically(t *testing.T) {
 					},
 				},
 			},
-			errorContains: "must specify at least one owner",
+			errorContains: "missing owner IDs",
 		},
-	}
+	})
+}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+func TestPlanAddRejectsDuplicateIDs(t *testing.T) {
+	t.Parallel()
 
-			manager := plan.NewManager(&bytes.Buffer{})
-			tool := newAddTool(t, manager)
+	runPlanAddErrorTests(t, []planAddErrorTest{
+		{
+			name: "context with an ID that collides with a task",
+			args: tools.Args{
+				"tasks": []any{
+					map[string]any{"id": "valid_task", "content": "valid task"},
+				},
+				"context": []any{
+					map[string]any{
+						"id":      "valid_task",
+						"content": "context",
+						"type":    string(plan.ContextTypeConstraint),
+						"owners":  []any{"valid_task"},
+					},
+				},
+			},
+			errorContains: `ID "valid_task" is already used by a task item`,
+		},
+		{
+			name: "task with duplicate dependencies",
+			args: tools.Args{
+				"tasks": []any{
+					map[string]any{"id": "valid_task", "content": "valid task"},
+					map[string]any{
+						"id":           "child_task",
+						"content":      "child task",
+						"dependencies": []any{"valid_task", "valid_task"},
+					},
+				},
+			},
+			errorContains: "duplicate dependency IDs: valid_task",
+		},
+	})
+}
 
-			_, err := tool.Run(context.Background(), test.args)
-			require.ErrorContains(t, err, test.errorContains)
-			assert.Empty(t, manager.AllItems(), "failed batch should not add any items")
-		})
-	}
+func TestPlanAddRequiresItems(t *testing.T) {
+	t.Parallel()
+
+	manager := plan.NewManager(&bytes.Buffer{})
+	tool := newAddTool(t, manager)
+
+	_, err := tool.Run(context.Background(), tools.Args{})
+	require.ErrorIs(t, err, tools.ErrArguments)
+	require.ErrorContains(t, err, "nothing to add")
 }
 
 func TestPlanAddWithSameCallReferences(t *testing.T) {

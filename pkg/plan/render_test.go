@@ -4,11 +4,23 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cneill/smoke/pkg/plan"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func newTimedCompletion(
+	t *testing.T, completionTime time.Time, content string, status plan.CompletionStatus, taskIDs ...string,
+) *plan.ItemUnion {
+	t.Helper()
+
+	completion := plan.NewCompletionItem(content, taskIDs...).SetStatus(status)
+	completion.Time = completionTime
+
+	return completion.ToUnion()
+}
 
 func TestManagerRenderStatusesAndDeps(t *testing.T) {
 	t.Parallel()
@@ -37,20 +49,16 @@ func TestManagerRenderStatusesAndDeps(t *testing.T) {
 			ToUnion(),
 	))
 
+	completionTime := time.Date(2026, time.December, 20, 2, 34, 0, 0, time.UTC)
+
 	require.NoError(t, mgr.HandleItem(
-		plan.NewCompletionItem("all done", "t_done", "t_done_child").
-			SetStatus(plan.CompletionStatusSuccess).
-			ToUnion(),
+		newTimedCompletion(t, completionTime, "all done", plan.CompletionStatusSuccess, "t_done", "t_done_child"),
 	))
 	require.NoError(t, mgr.HandleItem(
-		plan.NewCompletionItem("superseded by new plan", "t_obsolete").
-			SetStatus(plan.CompletionStatusObsolete).
-			ToUnion(),
+		newTimedCompletion(t, completionTime, "superseded by new plan", plan.CompletionStatusObsolete, "t_obsolete"),
 	))
 	require.NoError(t, mgr.HandleItem(
-		plan.NewCompletionItem("missing api key", "t_failed").
-			SetStatus(plan.CompletionStatusFailed).
-			ToUnion(),
+		newTimedCompletion(t, completionTime, "missing api key", plan.CompletionStatusFailed, "t_failed"),
 	))
 
 	pendingOut := mgr.Render(plan.RenderOpts{Pending: true})
@@ -59,7 +67,8 @@ func TestManagerRenderStatusesAndDeps(t *testing.T) {
 	assert.Contains(t, pendingOut, "`t_failed`")
 	assert.Contains(t, pendingOut, "status=failed")
 	assert.Contains(t, pendingOut, "depends_on=t_done")
-	assert.Contains(t, pendingOut, "**Completion (failed):** missing api key")
+	assert.Contains(t, pendingOut, "**Completion (failed, 2026-12-20 02:34:00):** missing api key")
+	assert.NotContains(t, pendingOut, "status=pending")
 	assert.Contains(t, pendingOut, "`t_pending`")
 	assert.Contains(t, pendingOut, "depends_on=t_done, t_failed")
 	assert.NotContains(t, pendingOut, "`t_obsolete`")
@@ -70,11 +79,11 @@ func TestManagerRenderStatusesAndDeps(t *testing.T) {
 	assert.Contains(t, completedOut, "# Completed plan tasks")
 	assert.Contains(t, completedOut, "`t_done`")
 	assert.Contains(t, completedOut, "status=success")
-	assert.Contains(t, completedOut, "**Completion (success):** all done")
+	assert.Contains(t, completedOut, "**Completion (success, 2026-12-20 02:34:00):** all done")
 	assert.Equal(t, 1, strings.Count(completedOut, "`t_done_child`"), "completed child should not be rendered twice")
 	assert.Contains(t, completedOut, "`t_obsolete`")
 	assert.Contains(t, completedOut, "status=obsolete")
-	assert.Contains(t, completedOut, "**Completion (obsolete):** superseded by new plan")
+	assert.Contains(t, completedOut, "**Completion (obsolete, 2026-12-20 02:34:00):** superseded by new plan")
 	assert.NotContains(t, completedOut, "`t_failed`")
 	assert.NotContains(t, completedOut, "`t_pending`")
 }
@@ -89,17 +98,17 @@ func TestManagerRenderCompletionEdgeCases(t *testing.T) {
 		require.NoError(t, mgr.HandleItem(
 			plan.NewTaskItem("t1", "task one", plan.OperationAdd).ToUnion(),
 		))
-		require.NoError(t, mgr.HandleItem(
-			plan.NewCompletionItem("halfway done", "t1").
-				SetStatus(plan.CompletionStatusPartial).
-				ToUnion(),
-		))
+
+		partialCompletion := plan.NewCompletionItem("halfway done", "t1").
+			SetStatus(plan.CompletionStatusPartial)
+		partialCompletion.Time = time.Date(2026, time.December, 20, 2, 34, 0, 0, time.UTC)
+		require.NoError(t, mgr.HandleItem(partialCompletion.ToUnion()))
 
 		assert.Empty(t, mgr.Render(plan.RenderOpts{Completed: true}))
 
 		pendingOut := mgr.Render(plan.RenderOpts{Pending: true})
 		assert.Contains(t, pendingOut, "status=partial")
-		assert.Contains(t, pendingOut, "**Completion (partial):** halfway done")
+		assert.Contains(t, pendingOut, "**Completion (partial, 2026-12-20 02:34:00):** halfway done")
 	})
 
 	t.Run("latest completion note is shown inline while earlier attempts are listed separately", func(t *testing.T) {
@@ -109,16 +118,16 @@ func TestManagerRenderCompletionEdgeCases(t *testing.T) {
 		require.NoError(t, mgr.HandleItem(
 			plan.NewTaskItem("t1", "task one", plan.OperationAdd).ToUnion(),
 		))
-		require.NoError(t, mgr.HandleItem(
-			plan.NewCompletionItem("first attempt failed", "t1").
-				SetStatus(plan.CompletionStatusFailed).
-				ToUnion(),
-		))
-		require.NoError(t, mgr.HandleItem(
-			plan.NewCompletionItem("second attempt succeeded", "t1").
-				SetStatus(plan.CompletionStatusSuccess).
-				ToUnion(),
-		))
+
+		firstAttempt := plan.NewCompletionItem("first attempt failed", "t1").
+			SetStatus(plan.CompletionStatusFailed)
+		firstAttempt.Time = time.Date(2026, time.December, 20, 1, 0, 0, 0, time.UTC)
+		require.NoError(t, mgr.HandleItem(firstAttempt.ToUnion()))
+
+		secondAttempt := plan.NewCompletionItem("second attempt succeeded", "t1").
+			SetStatus(plan.CompletionStatusSuccess)
+		secondAttempt.Time = time.Date(2026, time.December, 20, 2, 0, 0, 0, time.UTC)
+		require.NoError(t, mgr.HandleItem(secondAttempt.ToUnion()))
 
 		assert.Empty(t, mgr.Render(plan.RenderOpts{Pending: true}))
 
@@ -127,10 +136,11 @@ func TestManagerRenderCompletionEdgeCases(t *testing.T) {
 		require.True(t, found, completedOut)
 
 		assert.Contains(t, completedSection, "status=success")
-		assert.Contains(t, completedSection, "**Completion (success):** second attempt succeeded")
+		assert.Contains(t, completedSection, "**Completion (success, 2026-12-20 02:00:00):** second attempt succeeded")
 		assert.NotContains(t, completedSection, "first attempt failed")
 		assert.Contains(t, historySection, "status=failed")
-		assert.Contains(t, historySection, "first attempt failed")
+		assert.Contains(t, historySection, "`t1` (attempted 2026-12-20 01:00:00; status=failed): first attempt failed")
+		assert.NotContains(t, historySection, "attempted 2026-12-20 02:00:00", "only superseded attempts belong in history")
 	})
 
 	t.Run("completion history is scoped to rendered views", func(t *testing.T) {
@@ -159,6 +169,85 @@ func TestManagerRenderCompletionEdgeCases(t *testing.T) {
 		assert.Contains(t, pendingSection, "now partial")
 		assert.Contains(t, historySection, "initial failure")
 	})
+}
+
+func TestManagerRenderTimestampsAndOrder(t *testing.T) {
+	t.Parallel()
+
+	added := time.Date(2026, time.December, 20, 1, 0, 0, 0, time.UTC)
+	secondAdded := added.Add(time.Minute)
+	revised := added.Add(2 * time.Hour)
+
+	mgr := plan.NewManager(&bytes.Buffer{})
+
+	firstTask := plan.NewTaskItem("first_task", "first task", plan.OperationAdd)
+	firstTask.Time = added
+	require.NoError(t, mgr.HandleItem(firstTask.ToUnion()))
+
+	secondTask := plan.NewTaskItem("second_task", "second task", plan.OperationAdd)
+	secondTask.Time = secondAdded
+	require.NoError(t, mgr.HandleItem(secondTask.ToUnion()))
+
+	firstTaskUpdate := plan.NewTaskItem("first_task", "first task updated", plan.OperationUpdate)
+	firstTaskUpdate.Time = revised
+	require.NoError(t, mgr.HandleItem(firstTaskUpdate.ToUnion()))
+
+	out := mgr.Render(plan.RenderOpts{Pending: true})
+
+	assert.NotContains(t, out, "status=pending")
+	assert.Contains(
+		t, out,
+		"`first_task` (added 2026-12-20 01:00:00; updated 2026-12-20 03:00:00): first task updated",
+	)
+	assert.Contains(t, out, "`second_task` (added 2026-12-20 01:01:00): second task")
+	assert.Less(
+		t, strings.Index(out, "`first_task`"), strings.Index(out, "`second_task`"),
+		"a revised task should keep its original position",
+	)
+}
+
+func TestManagerRenderHidesOrphanedContext(t *testing.T) {
+	t.Parallel()
+
+	added := time.Date(2026, time.December, 20, 1, 0, 0, 0, time.UTC)
+	revised := added.Add(time.Hour)
+
+	mgr := plan.NewManager(&bytes.Buffer{})
+
+	task := plan.NewTaskItem("task1", "task one", plan.OperationAdd)
+	task.Time = added
+	require.NoError(t, mgr.HandleItem(task.ToUnion()))
+
+	attached := plan.NewContextItem(plan.ContextTypeConstraint, "attached constraint", plan.OperationAdd).
+		SetID("ctx_attached").
+		SetOwners("task1")
+	attached.Time = added
+	require.NoError(t, mgr.HandleItem(attached.ToUnion()))
+
+	orphan := plan.NewContextItem(plan.ContextTypeDecision, "inaccurate decision", plan.OperationAdd).
+		SetID("ctx_orphan").
+		SetOwners("task1")
+	orphan.Time = added
+	require.NoError(t, mgr.HandleItem(orphan.ToUnion()))
+
+	orphanUpdate := plan.NewContextItem(plan.ContextTypeDecision, "inaccurate decision", plan.OperationUpdate).
+		SetID("ctx_orphan").
+		SetOwners()
+	orphanUpdate.Time = revised
+	require.NoError(t, mgr.HandleItem(orphanUpdate.ToUnion()))
+
+	for _, opts := range []plan.RenderOpts{{Pending: true}, {Completed: true}, {Pending: true, Completed: true}} {
+		out := mgr.Render(opts)
+
+		assert.NotContains(t, out, "ctx_orphan", out)
+		assert.NotContains(t, out, "inaccurate decision", out)
+	}
+
+	pendingOut := mgr.Render(plan.RenderOpts{Pending: true})
+	assert.Contains(
+		t, pendingOut,
+		"`ctx_attached` (type=constraint; added 2026-12-20 01:00:00): attached constraint",
+	)
 }
 
 func assertRenderSection(t *testing.T, section string, expectContains, expectExcludes []string) {

@@ -221,24 +221,93 @@ func TestPlanUpdateBatchAtomicity(t *testing.T) {
 	assert.Equal(t, "child task content", child.TaskItem.Content, "earlier updates should not be applied")
 }
 
-func TestPlanUpdateMultipleUpdatesForSameTask(t *testing.T) {
+func TestPlanUpdateRejectsDuplicateIDsInCall(t *testing.T) {
 	t.Parallel()
 
-	manager := seedPlan(t)
-	tool := newUpdateTool(t, manager)
-
-	args := tools.Args{
-		"tasks": []any{
-			map[string]any{"id": "child_task", "content": "updated child content"},
-			map[string]any{"id": "child_task", "parent_id": ""},
+	tests := []struct {
+		name          string
+		args          tools.Args
+		errorContains string
+	}{
+		{
+			name: "duplicate task ID in this call",
+			args: tools.Args{
+				"tasks": []any{
+					map[string]any{"id": "child_task", "content": "updated child content"},
+					map[string]any{"id": "child_task", "parent_id": ""},
+				},
+			},
+			errorContains: `duplicate task ID "child_task" in this call`,
+		},
+		{
+			name: "duplicate context ID in this call",
+			args: tools.Args{
+				"context": []any{
+					map[string]any{"id": "ctx_1", "content": "updated constraint"},
+					map[string]any{"id": "ctx_1", "owners": []any{}},
+				},
+			},
+			errorContains: `duplicate context ID "ctx_1" in this call`,
 		},
 	}
 
-	_, err := tool.Run(context.Background(), args)
-	require.NoError(t, err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 
-	child := manager.GetItemByID("child_task")
-	require.NotNil(t, child)
-	assert.Equal(t, "updated child content", child.TaskItem.Content)
-	assert.Empty(t, child.TaskItem.Parent)
+			manager := seedPlan(t)
+			tool := newUpdateTool(t, manager)
+
+			_, err := tool.Run(context.Background(), test.args)
+			require.ErrorIs(t, err, tools.ErrArguments)
+			require.ErrorContains(t, err, test.errorContains)
+
+			child := manager.GetItemByID("child_task")
+			require.NotNil(t, child)
+			assert.Equal(t, "child task content", child.TaskItem.Content, "rejected call should not update anything")
+		})
+	}
+}
+
+func TestPlanUpdateRejectsUnknownIDsAndEmptyCalls(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		args          tools.Args
+		errorContains string
+	}{
+		{
+			name:          "nothing to update",
+			args:          tools.Args{},
+			errorContains: "nothing to update",
+		},
+		{
+			name: "unknown task ID",
+			args: tools.Args{
+				"tasks": []any{map[string]any{"id": "ghost_task", "content": "wrong"}},
+			},
+			errorContains: `ID "ghost_task" does not exist`,
+		},
+		{
+			name: "unknown context ID",
+			args: tools.Args{
+				"context": []any{map[string]any{"id": "ghost_ctx", "content": "wrong"}},
+			},
+			errorContains: `ID "ghost_ctx" does not exist`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager := seedPlan(t)
+			tool := newUpdateTool(t, manager)
+
+			_, err := tool.Run(context.Background(), test.args)
+			require.ErrorIs(t, err, tools.ErrArguments)
+			require.ErrorContains(t, err, test.errorContains)
+		})
+	}
 }

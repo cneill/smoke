@@ -65,14 +65,14 @@ func (p *PlanCompletion) Params() tools.Params {
 	return tools.Params{
 		{
 			Key:         ParamTaskIDs,
-			Description: "Task IDs to mark with this status (must list parents and subtasks explicitly).",
+			Description: "Task IDs to mark with this status (must list parents and subtasks explicitly; no duplicates).",
 			Type:        tools.ParamTypeArray,
 			ItemType:    tools.ParamTypeString,
 			Required:    true,
 		},
 		{
 			Key:         ParamContent,
-			Description: "Brief note explaining the outcome or what remains.",
+			Description: "Brief note explaining the outcome or what remains (required even for an obsolete task).",
 			Type:        tools.ParamTypeString,
 			Required:    true,
 		},
@@ -116,8 +116,14 @@ func (p *PlanCompletion) Run(_ context.Context, args tools.Args) (*tools.Output,
 	// Validate that all provided IDs correspond to existing tasks
 	for _, taskID := range taskIDs {
 		item := p.PlanManager.GetItemByID(taskID)
-		if item == nil || item.Type() != plan.ItemTypeTask {
-			return nil, fmt.Errorf("%w: no task found with ID %q", tools.ErrArguments, taskID)
+
+		switch {
+		case item == nil:
+			return nil, fmt.Errorf("%w: ID %q does not exist", tools.ErrArguments, taskID)
+		case item.Type() != plan.ItemTypeTask:
+			return nil, fmt.Errorf(
+				"%w: ID %q is a %s item, not a %s item", tools.ErrArguments, taskID, item.Type(), plan.ItemTypeTask,
+			)
 		}
 	}
 
@@ -126,7 +132,7 @@ func (p *PlanCompletion) Run(_ context.Context, args tools.Args) (*tools.Output,
 
 	item := &plan.ItemUnion{CompletionItem: completionItem}
 	if err := p.PlanManager.HandleItem(item); err != nil {
-		return nil, fmt.Errorf("failed to record completion status: %w", err)
+		return nil, err //nolint:wrapcheck
 	}
 
 	output := &tools.Output{

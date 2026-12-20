@@ -47,6 +47,28 @@ func TestContextItem_OK(t *testing.T) {
 			errorContains: "missing content",
 		},
 		{
+			name:          "add without owners",
+			input:         plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationAdd),
+			errorContains: "missing owner IDs",
+		},
+		{
+			name:          "update without owners is allowed",
+			input:         plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationUpdate),
+			errorContains: "",
+		},
+		{
+			name: "duplicate owner IDs",
+			input: plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationAdd).
+				SetOwners("task1", "task2", "task1"),
+			errorContains: "duplicate owner IDs: task1",
+		},
+		{
+			name: "duplicate owner IDs on update",
+			input: plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationUpdate).
+				SetOwners("task1", "task1"),
+			errorContains: "duplicate owner IDs: task1",
+		},
+		{
 			name:          "valid",
 			input:         plan.NewContextItem(plan.ContextTypeCode, "context", plan.OperationAdd).SetOwners("task1"),
 			errorContains: "",

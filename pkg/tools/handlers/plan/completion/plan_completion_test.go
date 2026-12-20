@@ -65,6 +65,67 @@ func TestPlanCompletionReportsStatus(t *testing.T) {
 	}
 }
 
+func TestPlanCompletionValidatesTaskIDs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		taskIDs       []any
+		seedContext   bool
+		errorContains string
+		errorIs       error
+	}{
+		{
+			name:          "unknown task ID",
+			taskIDs:       []any{"ghost"},
+			errorContains: `ID "ghost" does not exist`,
+			errorIs:       tools.ErrArguments,
+		},
+		{
+			name:          "context ID is not a task",
+			taskIDs:       []any{"ctx_1"},
+			seedContext:   true,
+			errorContains: `ID "ctx_1" is a context item, not a task item`,
+			errorIs:       tools.ErrArguments,
+		},
+		{
+			name:          "duplicate task IDs",
+			taskIDs:       []any{"task1", "task1"},
+			errorContains: "duplicate task IDs: task1",
+			// duplicates are rejected by the completion item validation in the plan manager
+			errorIs: nil,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager := plan.NewManager(&bytes.Buffer{})
+			require.NoError(t, manager.HandleItem(plan.NewTaskItem("task1", "task", plan.OperationAdd).ToUnion()))
+
+			if test.seedContext {
+				require.NoError(t, manager.HandleItem(
+					plan.NewContextItem(plan.ContextTypeCode, "code", plan.OperationAdd).
+						SetID("ctx_1").SetOwners("task1").ToUnion(),
+				))
+			}
+
+			tool := newCompletionTool(t, manager)
+
+			_, err := tool.Run(context.Background(), tools.Args{
+				"task_ids": test.taskIDs,
+				"content":  "note",
+			})
+			require.ErrorContains(t, err, test.errorContains)
+
+			if test.errorIs != nil {
+				require.ErrorIs(t, err, test.errorIs)
+			}
+		})
+	}
+}
+
 func TestPlanCompletionObsoleteRemovesFromPending(t *testing.T) {
 	t.Parallel()
 

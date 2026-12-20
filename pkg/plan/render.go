@@ -3,7 +3,6 @@ package plan
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -52,51 +51,31 @@ func (m *Manager) printPendingTasks(builder *strings.Builder) map[string]struct{
 			continue
 		}
 
-		m.printNested(task, 0, false, pendingIDs, builder)
+		m.printNested(task, 0, pendingIDs, builder)
 	}
 
 	return pendingIDs
 }
 
 func (m *Manager) printCompletedTasks(builder *strings.Builder) map[string]struct{} {
-	completedStatuses := m.Completed()
-	if len(completedStatuses) == 0 {
+	completed := m.completedTasks()
+	if len(completed) == 0 {
 		return nil
 	}
 
-	ordered := []*TaskItem{}
-	completedIDs := map[string]struct{}{}
-
-	for id, status := range completedStatuses {
-		if !isTerminalStatus(status) {
-			continue
-		}
-
-		item := m.GetItemByID(id)
-		if item == nil || item.TaskItem == nil {
-			continue
-		}
-
-		ordered = append(ordered, item.TaskItem)
-		completedIDs[id] = struct{}{}
-	}
-
-	if len(ordered) == 0 {
-		return nil
+	completedIDs := make(map[string]struct{}, len(completed))
+	for _, task := range completed {
+		completedIDs[task.ID] = struct{}{}
 	}
 
 	fmt.Fprint(builder, "\n# Completed plan tasks\n\n")
 
-	sort.Slice(ordered, func(i, j int) bool {
-		return ordered[i].Time.Before(ordered[j].Time)
-	})
-
-	for _, task := range ordered {
+	for _, task := range completed {
 		if _, parentCompleted := completedIDs[task.Parent]; task.Parent != "" && parentCompleted {
 			continue
 		}
 
-		m.printNested(task, 0, true, completedIDs, builder)
+		m.printNested(task, 0, completedIDs, builder)
 	}
 
 	return completedIDs
@@ -139,35 +118,38 @@ func (m *Manager) printCompletionHistory(renderedIDs map[string]struct{}, builde
 	for _, past := range pastAttempts {
 		fmt.Fprintf(
 			builder,
-			"* `%s` (added %s; status=%s): %s\n",
+			"* `%s` (attempted %s; status=%s): %s\n",
 			past.taskID, past.attempt.Time.Format(time.DateTime), past.attempt.Status, past.attempt.Content,
 		)
 	}
 }
 
-func (m *Manager) printNested(task *TaskItem, indent int, addStatus bool, visible map[string]struct{}, builder *strings.Builder) {
+func (m *Manager) printNested(task *TaskItem, indent int, visible map[string]struct{}, builder *strings.Builder) {
 	spacing := strings.Repeat("\t", indent)
 	comp := m.GetLatestCompletionFor(task.ID)
 	includeParent := indent == 0 && task.Parent != ""
 
-	fmt.Fprintf(builder, "%s* `%s` (%s): %s\n", spacing, task.ID, taskMeta(task, comp, addStatus, includeParent), task.Content)
+	fmt.Fprintf(
+		builder, "%s* `%s`%s: %s\n",
+		spacing, task.ID, metaSuffix(m.taskMeta(task, comp, includeParent)), task.Content,
+	)
 
 	if comp != nil {
-		fmt.Fprintf(builder, "%s\t* **Completion (%s):** %s\n", spacing, comp.Status, comp.Content)
+		fmt.Fprintf(
+			builder, "%s\t* **Completion (%s, %s):** %s\n",
+			spacing, comp.Status, comp.Time.Format(time.DateTime), comp.Content,
+		)
 	}
 
 	m.printTaskContext(task, spacing, builder)
 	m.printNestedChildren(task, indent, visible, builder)
 }
 
-func taskMeta(task *TaskItem, comp *CompletionItem, addStatus, includeParent bool) string {
-	metaParts := []string{"added " + task.Time.Format(time.DateTime)}
+func (m *Manager) taskMeta(task *TaskItem, comp *CompletionItem, includeParent bool) string {
+	metaParts := m.timestampParts(task.ID)
 
-	switch {
-	case comp != nil:
+	if comp != nil {
 		metaParts = append(metaParts, "status="+string(comp.Status))
-	case addStatus:
-		metaParts = append(metaParts, "status=pending")
 	}
 
 	if includeParent {
@@ -181,6 +163,35 @@ func taskMeta(task *TaskItem, comp *CompletionItem, addStatus, includeParent boo
 	return strings.Join(metaParts, "; ")
 }
 
+func (m *Manager) contextMeta(contextItem *ContextItem) string {
+	metaParts := make([]string, 0, 3)
+	metaParts = append(metaParts, "type="+string(contextItem.ContextType))
+	metaParts = append(metaParts, m.timestampParts(contextItem.ID)...)
+
+	return strings.Join(metaParts, "; ")
+}
+
+// timestampParts returns the "added <time>" meta part for an item ID, plus "updated <time>" if the item was revised.
+func (m *Manager) timestampParts(id string) []string {
+	added, updated, revised := m.itemTimestamps(id)
+
+	parts := []string{"added " + added.Format(time.DateTime)}
+
+	if revised {
+		parts = append(parts, "updated "+updated.Format(time.DateTime))
+	}
+
+	return parts
+}
+
+func metaSuffix(meta string) string {
+	if meta == "" {
+		return ""
+	}
+
+	return " (" + meta + ")"
+}
+
 func (m *Manager) printTaskContext(task *TaskItem, spacing string, builder *strings.Builder) {
 	context := m.GetContextFor(task.ID)
 	if len(context) == 0 {
@@ -189,8 +200,11 @@ func (m *Manager) printTaskContext(task *TaskItem, spacing string, builder *stri
 
 	fmt.Fprintf(builder, "%s\t* **Context for `%s`:**\n", spacing, task.ID)
 
-	for _, context := range context {
-		fmt.Fprintf(builder, "%s\t\t* `%s` (type=%s): %s\n", spacing, context.ID, context.ContextType, context.Content)
+	for _, contextItem := range context {
+		fmt.Fprintf(
+			builder, "%s\t\t* `%s`%s: %s\n",
+			spacing, contextItem.ID, metaSuffix(m.contextMeta(contextItem)), contextItem.Content,
+		)
 	}
 }
 
@@ -216,6 +230,6 @@ func (m *Manager) printNestedChildren(task *TaskItem, indent int, visible map[st
 	fmt.Fprintf(builder, "%s\t* **Children for `%s`:**\n", spacing, task.ID)
 
 	for _, child := range visibleChildren {
-		m.printNested(child, indent+2, true, visible, builder)
+		m.printNested(child, indent+2, visible, builder)
 	}
 }

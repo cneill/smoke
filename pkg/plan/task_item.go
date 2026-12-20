@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 type TaskItem struct {
@@ -25,15 +26,23 @@ func NewTaskItem(id, content string, operation Operation) *TaskItem {
 }
 
 func (t *TaskItem) OK() error {
-	switch {
-	case t == nil:
+	if t == nil {
 		return fmt.Errorf("task item is empty")
-	case t.BaseItem.OK() != nil:
-		return fmt.Errorf("error with base properties: %w", t.BaseItem.OK())
+	}
+
+	if err := t.BaseItem.OK(); err != nil {
+		return err
+	}
+
+	switch {
 	case t.ItemType != ItemTypeTask:
 		return fmt.Errorf("mismatched item type: expecting %q, got %q", ItemTypeTask, t.ItemType)
 	case t.Content == "":
 		return fmt.Errorf("missing content")
+	}
+
+	if duplicates := duplicateIDs(t.Dependencies); len(duplicates) > 0 {
+		return fmt.Errorf("duplicate dependency IDs: %s", strings.Join(duplicates, ", "))
 	}
 
 	return nil
