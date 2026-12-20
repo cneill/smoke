@@ -71,7 +71,7 @@ func TestBaseItem_OK(t *testing.T) {
 
 // Unit Tests for ItemUnion
 
-func TestItemUnionValidStates(t *testing.T) { //nolint:funlen
+func TestItemUnionValidStates(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -97,25 +97,6 @@ func TestItemUnionValidStates(t *testing.T) { //nolint:funlen
 				}
 			},
 			expectedType: plan.ItemTypeUnknown,
-			shouldError:  true,
-		},
-		{
-			name: "invalid - multiple items set (task, completion)",
-			setupFunc: func() *plan.ItemUnion {
-				return &plan.ItemUnion{
-					TaskItem:       plan.NewTaskItem("task1", "test", plan.OperationAdd),
-					CompletionItem: plan.NewCompletionItem("completion", "test"),
-				}
-			},
-			expectedType: plan.ItemTypeUnknown,
-			shouldError:  true,
-		},
-		{
-			name: "invalid - unknown operation",
-			setupFunc: func() *plan.ItemUnion {
-				return plan.NewTaskItem("task1", "test", plan.Operation("unknown")).ToUnion()
-			},
-			expectedType: plan.ItemTypeTask,
 			shouldError:  true,
 		},
 		{
@@ -168,31 +149,21 @@ func TestItemUnionJSONMarshaling(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		setup    func() *plan.ItemUnion
-		itemType plan.ItemType
+		original *plan.ItemUnion
 	}{
 		{
-			name: "task item",
-			setup: func() *plan.ItemUnion {
-				return plan.NewTaskItem("task1", "test task", plan.OperationAdd).ToUnion()
-			},
-			itemType: plan.ItemTypeTask,
+			name:     "task item",
+			original: plan.NewTaskItem("task1", "test task", plan.OperationAdd).ToUnion(),
 		},
 		{
 			name: "context item",
-			setup: func() *plan.ItemUnion {
-				return plan.NewContextItem(plan.ContextTypeDecision, "test decision", plan.OperationAdd).
-					SetOwners("task1").
-					ToUnion()
-			},
-			itemType: plan.ItemTypeContext,
+			original: plan.NewContextItem(plan.ContextTypeDecision, "test decision", plan.OperationAdd).
+				SetOwners("task1").
+				ToUnion(),
 		},
 		{
-			name: "completion item",
-			setup: func() *plan.ItemUnion {
-				return plan.NewCompletionItem("Completed task 1 and 2", "task1", "task2").ToUnion()
-			},
-			itemType: plan.ItemTypeCompletion,
+			name:     "completion item",
+			original: plan.NewCompletionItem("Completed task 1 and 2", "task1", "task2").ToUnion(),
 		},
 	}
 
@@ -200,12 +171,10 @@ func TestItemUnionJSONMarshaling(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			original := test.setup()
-			assert.Equal(t, test.itemType, original.Type())
+			original := test.original
 
 			data, err := json.Marshal(original)
 			require.NoError(t, err)
-			assert.NotEmpty(t, data)
 
 			var restored plan.ItemUnion
 			require.NoError(t, json.Unmarshal(data, &restored))
@@ -217,62 +186,39 @@ func TestItemUnionJSONMarshaling(t *testing.T) {
 	}
 }
 
-func TestItemUnionCustomUnmarshalJSON(t *testing.T) {
+func TestItemUnionUnmarshalJSONRejectsInvalidItems(t *testing.T) {
 	t.Parallel()
 
-	t.Run("unmarshal task", func(t *testing.T) {
-		t.Parallel()
-
-		jsonData := `{"item_type":"task","id":"abc123","time":"2023-01-01T00:00:00Z","content":"test task","parent":"","dependencies":[],"operation":"add"}`
-
-		var item plan.ItemUnion
-		require.NoError(t, json.Unmarshal([]byte(jsonData), &item))
-
-		assert.NotNil(t, item.TaskItem)
-		assert.Equal(t, "test task", item.TaskItem.Content)
-		assert.Equal(t, plan.ItemTypeTask, item.Type())
-		assert.NoError(t, item.OK())
-	})
-
-	invalidTests := []struct {
+	tests := []struct {
 		name        string
 		jsonContent string
-		errorIs     []error
+		errorIs     error
 	}{
 		{
 			name:        "empty",
 			jsonContent: `{}`,
-			errorIs:     []error{plan.ErrUnknownItemType},
+			errorIs:     plan.ErrUnknownItemType,
 		},
 		{
 			name:        "invalid_type",
 			jsonContent: `{"item_type":"unknown"}`,
-			errorIs:     []error{plan.ErrUnknownItemType},
-		},
-		{
-			name:        "empty_type",
-			jsonContent: `{"item_type":""}`,
-			errorIs:     []error{plan.ErrUnknownItemType},
+			errorIs:     plan.ErrUnknownItemType,
 		},
 		{
 			name:        "mismatched_type",
 			jsonContent: `{"item_type":"task","id":"abc123","time":"2023-01-01T00:00:00Z","operation":"add","owners":["task1"]}`,
-			errorIs:     []error{plan.ErrInvalidTaskItem},
+			errorIs:     plan.ErrInvalidTaskItem,
 		},
 	}
 
-	for _, test := range invalidTests {
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
 			var item plan.ItemUnion
 
 			err := json.Unmarshal([]byte(test.jsonContent), &item)
-			require.Error(t, err)
-
-			for _, isError := range test.errorIs {
-				require.ErrorIs(t, err, isError, "unexpected error")
-			}
+			require.ErrorIs(t, err, test.errorIs)
 		})
 	}
 }

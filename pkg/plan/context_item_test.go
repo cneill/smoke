@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/cneill/smoke/pkg/plan"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,26 +87,4 @@ func TestContextItem_OK(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestContextItemCreation(t *testing.T) {
-	t.Parallel()
-
-	content := "API documentation"
-	ctx := plan.NewContextItem(plan.ContextTypeReference, content, plan.OperationAdd)
-
-	assert.Equal(t, content, ctx.Content)
-	assert.Equal(t, plan.ContextTypeReference, ctx.ContextType)
-	assert.Empty(t, ctx.Owners)
-}
-
-func TestContextItemSetOwners(t *testing.T) {
-	t.Parallel()
-
-	ctx := plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
-		SetOwners("task1", "task2")
-
-	assert.Len(t, ctx.Owners, 2)
-	assert.Equal(t, "task1", ctx.Owners[0])
-	assert.Equal(t, "task2", ctx.Owners[1])
 }

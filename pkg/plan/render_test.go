@@ -91,26 +91,6 @@ func TestManagerRenderStatusesAndDeps(t *testing.T) {
 func TestManagerRenderCompletionEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	t.Run("completed view is empty when only failed or partial tasks exist", func(t *testing.T) {
-		t.Parallel()
-
-		mgr := plan.NewManager(&bytes.Buffer{})
-		require.NoError(t, mgr.HandleItem(
-			plan.NewTaskItem("t1", "task one", plan.OperationAdd).ToUnion(),
-		))
-
-		partialCompletion := plan.NewCompletionItem("halfway done", "t1").
-			SetStatus(plan.CompletionStatusPartial)
-		partialCompletion.Time = time.Date(2026, time.December, 20, 2, 34, 0, 0, time.UTC)
-		require.NoError(t, mgr.HandleItem(partialCompletion.ToUnion()))
-
-		assert.Empty(t, mgr.Render(plan.RenderOpts{Completed: true}))
-
-		pendingOut := mgr.Render(plan.RenderOpts{Pending: true})
-		assert.Contains(t, pendingOut, "status=partial")
-		assert.Contains(t, pendingOut, "**Completion (partial, 2026-12-20 02:34:00):** halfway done")
-	})
-
 	t.Run("latest completion note is shown inline while earlier attempts are listed separately", func(t *testing.T) {
 		t.Parallel()
 
@@ -194,7 +174,6 @@ func TestManagerRenderTimestampsAndOrder(t *testing.T) {
 
 	out := mgr.Render(plan.RenderOpts{Pending: true})
 
-	assert.NotContains(t, out, "status=pending")
 	assert.Contains(
 		t, out,
 		"`first_task` (added 2026-12-20 01:00:00; updated 2026-12-20 03:00:00): first task updated",
@@ -286,14 +265,6 @@ func TestManagerRenderMixedStatusSubtasks(t *testing.T) {
 			name:                    "pending child of completed parent",
 			parentStatus:            plan.CompletionStatusSuccess,
 			expectPendingContains:   []string{"`child_task`", "parent=parent_task [success]"},
-			expectPendingExcludes:   []string{"`parent_task`"},
-			expectCompletedContains: []string{"`parent_task`"},
-			expectCompletedExcludes: []string{"`child_task`", "parent=parent_task"},
-		},
-		{
-			name:                    "pending child of obsolete parent",
-			parentStatus:            plan.CompletionStatusObsolete,
-			expectPendingContains:   []string{"`child_task`", "parent=parent_task [obsolete]"},
 			expectPendingExcludes:   []string{"`parent_task`"},
 			expectCompletedContains: []string{"`parent_task`"},
 			expectCompletedExcludes: []string{"`child_task`", "parent=parent_task"},

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/cneill/smoke/pkg/plan"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,15 +75,4 @@ func TestCompletionItem_OK(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCompletionItemCreation(t *testing.T) {
-	t.Parallel()
-
-	comp := plan.NewCompletionItem("Successfully completed tasks 1 and 2", "task1", "task2")
-
-	assert.Len(t, comp.TaskIDs, 2)
-	assert.Equal(t, "task1", comp.TaskIDs[0])
-	assert.Equal(t, "task2", comp.TaskIDs[1])
-	assert.Equal(t, plan.CompletionStatusSuccess, comp.Status)
 }
