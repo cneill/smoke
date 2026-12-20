@@ -52,8 +52,6 @@ func (c *ContextItem) OK() error {
 		return fmt.Errorf("%w: %q", ErrUnknownContextType, c.ContextType)
 	case c.Content == "":
 		return fmt.Errorf("missing content")
-		// case len(c.Owners) == 0:
-		// 	return fmt.Errorf("missing owners")
 	}
 
 	return nil

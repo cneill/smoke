@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -167,10 +168,8 @@ func (m *Manager) AddItem(item *ItemUnion) error {
 		return fmt.Errorf("expecting %q operation, got %q", OperationAdd, op)
 	}
 
-	if item.Type() == ItemTypeTask {
-		if err := m.validateTaskDependencies(item.TaskItem); err != nil {
-			return fmt.Errorf("failed to validate task item dependencies: %w", err)
-		}
+	if err := m.validateItemRefs(item); err != nil {
+		return err
 	}
 
 	if existing := m.GetItemByID(item.ID()); existing != nil {
@@ -194,7 +193,7 @@ func (m *Manager) AddItem(item *ItemUnion) error {
 
 	m.itemMutex.Unlock()
 
-	if err := m.writeItem(item); err != nil {
+	if err := m.writeItems(item); err != nil {
 		return err
 	}
 
@@ -210,19 +209,21 @@ func (m *Manager) UpdateItem(item *ItemUnion) error {
 		return fmt.Errorf("expecting %q operation, got %q", OperationUpdate, op)
 	}
 
-	// TODO: always forbid this?
-	// if item.Type() == ItemTypeCompletion {
-	// 	return fmt.Errorf("can't update completion item")
-	// }
-
-	if item.Type() == ItemTypeTask {
-		if err := m.validateTaskDependencies(item.TaskItem); err != nil {
-			return fmt.Errorf("failed to validate task item dependencies: %w", err)
-		}
+	if item.Type() == ItemTypeCompletion {
+		return fmt.Errorf("can't update completion items; add a new completion instead")
 	}
 
-	if existing := m.GetItemByID(item.ID()); existing == nil {
+	if err := m.validateItemRefs(item); err != nil {
+		return err
+	}
+
+	existing := m.GetItemByID(item.ID())
+	if existing == nil {
 		return fmt.Errorf("item with ID %q does not exist to update", item.ID())
+	}
+
+	if existing.Type() != item.Type() {
+		return fmt.Errorf("item with ID %q is a %s item, not a %s item", item.ID(), existing.Type(), item.Type())
 	}
 
 	m.itemMutex.Lock()
@@ -231,20 +232,59 @@ func (m *Manager) UpdateItem(item *ItemUnion) error {
 	m.items = append(m.items, item)
 	m.updated[item.ID()] = len(m.items) - 1
 
-	if err := m.writeItem(item); err != nil {
+	if err := m.writeItems(item); err != nil {
 		return err
 	}
 
 	return nil
 }
 
+// AllItems returns a copy of the slice of all items currently in the plan.
 func (m *Manager) AllItems() []*ItemUnion {
-	return m.items
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	return slices.Clone(m.items)
 }
 
-// Completed returns a map of all tasks marked completed. These may have been partial / failed completions.
+// Completed returns a copy of the map of all tasks marked completed. These may have been partial / failed completions.
 func (m *Manager) Completed() map[string]CompletionStatus {
-	return m.completed
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	return maps.Clone(m.completed)
+}
+
+// ValidateItems reports whether all items could be applied in order, without modifying the plan. Items that
+// reference IDs defined by earlier items in the same batch are considered valid.
+func (m *Manager) ValidateItems(items []*ItemUnion) error {
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	_, err := m.simulateItemsLocked(items)
+
+	return err
+}
+
+// ApplyItems atomically validates and applies all items in order. If any item is invalid, no items are applied.
+func (m *Manager) ApplyItems(items []*ItemUnion) error {
+	m.itemMutex.Lock()
+	defer m.itemMutex.Unlock()
+
+	shadow, err := m.simulateItemsLocked(items)
+	if err != nil {
+		return err
+	}
+
+	if err := m.writeItems(items...); err != nil {
+		return err
+	}
+
+	m.items = shadow.items
+	m.completed = shadow.completed
+	m.updated = shadow.updated
+
+	return nil
 }
 
 func (m *Manager) GetItemByID(searchID string) *ItemUnion {
@@ -265,8 +305,8 @@ func (m *Manager) GetItemByID(searchID string) *ItemUnion {
 	return nil
 }
 
-// GetPendingTasks returns all tasks that are not marked completed OR that are marked failed / partially completed.
-// Skips old versions of revised items.
+// GetPendingTasks returns all tasks that are not marked completed (success or obsolete).
+// Tasks marked failed or partial remain pending. Skips old versions of revised items.
 func (m *Manager) GetPendingTasks() []*TaskItem {
 	m.itemMutex.RLock()
 	defer m.itemMutex.RUnlock()
@@ -283,9 +323,8 @@ func (m *Manager) GetPendingTasks() []*TaskItem {
 			continue
 		}
 
-		// skip tasks completed successfully
-		status, exists := m.completed[item.TaskItem.ID]
-		if exists && status == CompletionStatusSuccess {
+		// skip tasks completed with a terminal status (success or obsolete)
+		if status, exists := m.completed[item.TaskItem.ID]; exists && isTerminalStatus(status) {
 			continue
 		}
 
@@ -293,6 +332,48 @@ func (m *Manager) GetPendingTasks() []*TaskItem {
 	}
 
 	return pending
+}
+
+// GetLatestCompletionFor returns the most recent CompletionItem that includes taskID, or nil if none exists.
+func (m *Manager) GetLatestCompletionFor(taskID string) *CompletionItem {
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	for _, item := range slices.Backward(m.items) {
+		if item.Type() != ItemTypeCompletion {
+			continue
+		}
+
+		if slices.Contains(item.CompletionItem.TaskIDs, taskID) {
+			return item.CompletionItem
+		}
+	}
+
+	return nil
+}
+
+func isTerminalStatus(status CompletionStatus) bool {
+	return status == CompletionStatusSuccess || status == CompletionStatusObsolete
+}
+
+// CompletionAttempts returns all CompletionItems that include taskID, in the order they were added.
+func (m *Manager) CompletionAttempts(taskID string) []*CompletionItem {
+	m.itemMutex.RLock()
+	defer m.itemMutex.RUnlock()
+
+	attempts := []*CompletionItem{}
+
+	for _, item := range m.items {
+		if item.Type() != ItemTypeCompletion {
+			continue
+		}
+
+		if slices.Contains(item.CompletionItem.TaskIDs, taskID) {
+			attempts = append(attempts, item.CompletionItem)
+		}
+	}
+
+	return attempts
 }
 
 // GetContextFor searches all ContextItems and returns the ones with owners matching 'searchID'.
@@ -361,6 +442,23 @@ func (m *Manager) Teardown() error {
 	return nil
 }
 
+func (m *Manager) simulateItemsLocked(items []*ItemUnion) (*Manager, error) {
+	shadow := &Manager{
+		IsWriting: false,
+		items:     slices.Clone(m.items),
+		completed: maps.Clone(m.completed),
+		updated:   maps.Clone(m.updated),
+	}
+
+	for idx, item := range items {
+		if err := shadow.HandleItem(item); err != nil {
+			return nil, fmt.Errorf("item at index %d: %w", idx, err)
+		}
+	}
+
+	return shadow, nil
+}
+
 func (m *Manager) latestIdx(id string) int {
 	// Assumes item mutex is already locked.
 	if latestIdx, ok := m.updated[id]; ok {
@@ -376,13 +474,110 @@ func (m *Manager) latestIdx(id string) int {
 	return -1
 }
 
-// validateTaskDependencies ensures that we have matching items for the dependencies declared on a TaskItem
+// validateItemRefs ensures that the parent, dependency, and owner references declared on an item point at existing
+// items of the right type.
+func (m *Manager) validateItemRefs(item *ItemUnion) error {
+	switch item.Type() { //nolint:exhaustive
+	case ItemTypeContext:
+		if err := m.validateContextItem(item.ContextItem); err != nil {
+			return fmt.Errorf("failed to validate context item: %w", err)
+		}
+	case ItemTypeTask:
+		if err := m.validateTaskItem(item.TaskItem); err != nil {
+			return fmt.Errorf("failed to validate task item: %w", err)
+		}
+	default:
+	}
+
+	return nil
+}
+
+// validateContextItem ensures that all owners declared on a ContextItem are existing tasks.
+func (m *Manager) validateContextItem(item *ContextItem) error {
+	missingOwnerIDs := []string{}
+
+	for _, ownerID := range item.Owners {
+		owner := m.GetItemByID(ownerID)
+		if owner == nil {
+			missingOwnerIDs = append(missingOwnerIDs, ownerID)
+
+			continue
+		}
+
+		if owner.Type() != ItemTypeTask {
+			return fmt.Errorf("owner ID %q belongs to a %s item, not a task", ownerID, owner.Type())
+		}
+	}
+
+	if len(missingOwnerIDs) > 0 {
+		return fmt.Errorf("unknown owner IDs: %s", strings.Join(missingOwnerIDs, ", "))
+	}
+
+	return nil
+}
+
+// validateTaskItem ensures that the parent and dependency references declared on a TaskItem point at existing tasks
+// and that the task doesn't reference itself or create a parent cycle.
+func (m *Manager) validateTaskItem(item *TaskItem) error {
+	if err := m.validateTaskParent(item); err != nil {
+		return err
+	}
+
+	return m.validateTaskDependencies(item)
+}
+
+// validateTaskParent ensures that the parent declared on a TaskItem is an existing task and that setting it wouldn't
+// make the task an ancestor of itself. An empty parent is always valid (no parent).
+func (m *Manager) validateTaskParent(item *TaskItem) error {
+	if item.Parent == "" {
+		return nil
+	}
+
+	if item.Parent == item.ID {
+		return fmt.Errorf("task %q can't be its own parent", item.ID)
+	}
+
+	parent := m.GetItemByID(item.Parent)
+	if parent == nil {
+		return fmt.Errorf("unknown parent ID: %s", item.Parent)
+	}
+
+	if parent.Type() != ItemTypeTask {
+		return fmt.Errorf("parent ID %q belongs to a %s item, not a task", item.Parent, parent.Type())
+	}
+
+	for ancestor := parent; ancestor != nil; ancestor = m.GetItemByID(ancestor.TaskItem.Parent) {
+		if ancestor.Type() != ItemTypeTask {
+			break
+		}
+
+		if ancestor.ID() == item.ID {
+			return fmt.Errorf("parent ID %q would create a cycle with task %q", item.Parent, item.ID)
+		}
+	}
+
+	return nil
+}
+
+// validateTaskDependencies ensures that we have matching tasks for the dependencies declared on a TaskItem and that
+// the task doesn't depend on itself.
 func (m *Manager) validateTaskDependencies(item *TaskItem) error {
 	missingDependencyIDs := []string{}
 
 	for _, dependencyID := range item.Dependencies {
-		if item := m.GetItemByID(dependencyID); item == nil {
+		if dependencyID == item.ID {
+			return fmt.Errorf("task %q can't depend on itself", item.ID)
+		}
+
+		dependency := m.GetItemByID(dependencyID)
+		if dependency == nil {
 			missingDependencyIDs = append(missingDependencyIDs, dependencyID)
+
+			continue
+		}
+
+		if dependency.Type() != ItemTypeTask {
+			return fmt.Errorf("dependency ID %q belongs to a %s item, not a task", dependencyID, dependency.Type())
 		}
 	}
 
@@ -393,18 +588,23 @@ func (m *Manager) validateTaskDependencies(item *TaskItem) error {
 	return nil
 }
 
-func (m *Manager) writeItem(item *ItemUnion) error {
-	if !m.IsWriting {
+func (m *Manager) writeItems(items ...*ItemUnion) error {
+	if !m.IsWriting || len(items) == 0 {
 		// if we're e.g. loading an existing log with ManagerFromReader, don't write the same items again
 		return nil
 	}
 
-	marshalled, err := json.Marshal(item)
-	if err != nil {
-		return fmt.Errorf("failed to marshal item to JSON: %w", err)
-	}
+	var buf bytes.Buffer
 
-	marshalled = append(marshalled, '\n')
+	for _, item := range items {
+		marshalled, err := json.Marshal(item)
+		if err != nil {
+			return fmt.Errorf("failed to marshal item to JSON: %w", err)
+		}
+
+		buf.Write(marshalled)
+		buf.WriteByte('\n')
+	}
 
 	m.writerMutex.Lock()
 	defer m.writerMutex.Unlock()
@@ -413,7 +613,7 @@ func (m *Manager) writeItem(item *ItemUnion) error {
 		return err
 	}
 
-	if _, err := m.writer.Write(marshalled); err != nil {
+	if _, err := m.writer.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("failed to write item JSON: %w", err)
 	}
 

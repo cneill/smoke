@@ -152,28 +152,36 @@ func TestManagerCompletionTracking(t *testing.T) {
 	task2 := plan.NewTaskItem(task2ID, "impossible task", plan.OperationAdd).ToUnion()
 	require.NoError(t, mgr.AddItem(task2))
 
+	task3ID := "task3"
+	task3 := plan.NewTaskItem(task3ID, "obsolete task", plan.OperationAdd).ToUnion()
+	require.NoError(t, mgr.AddItem(task3))
+
 	completion1 := plan.NewCompletionItem("Completed task", task1ID).ToUnion()
 	require.NoError(t, mgr.AddItem(completion1))
 
 	completion2 := plan.NewCompletionItem("Failed to complete task", task2ID).SetStatus(plan.CompletionStatusFailed).ToUnion()
 	require.NoError(t, mgr.AddItem(completion2))
 
+	completion3 := plan.NewCompletionItem("Out of scope", task3ID).SetStatus(plan.CompletionStatusObsolete).ToUnion()
+	require.NoError(t, mgr.AddItem(completion3))
+
 	allItems := mgr.AllItems()
-	assert.Len(t, allItems, 4)
+	assert.Len(t, allItems, 6)
 
 	completed := mgr.Completed()
-	assert.Len(t, completed, 2, "expected 2 tasks to be marked completed")
+	assert.Len(t, completed, 3, "expected 3 tasks to be marked completed")
 
-	if status, exists := completed[task1ID]; !exists || status != plan.CompletionStatusSuccess {
-		t.Errorf("Expected %s to be completed with success, got %v, %v", task1ID, status, exists)
-	}
-
-	if status, exists := completed[task2ID]; !exists || status != plan.CompletionStatusFailed {
-		t.Errorf("Expected %s to be completed with failure, got %v, %v", task2ID, status, exists)
-	}
+	assert.Equal(t, plan.CompletionStatusSuccess, completed[task1ID])
+	assert.Equal(t, plan.CompletionStatusFailed, completed[task2ID])
+	assert.Equal(t, plan.CompletionStatusObsolete, completed[task3ID])
 
 	pending := mgr.GetPendingTasks()
-	assert.Len(t, pending, 1, "expected 1 pending (failed) task after %s completion", task1ID)
+	require.Len(t, pending, 1, "expected 1 pending (failed) task after %s and %s completion", task1ID, task3ID)
+	assert.Equal(t, task2ID, pending[0].ID)
+
+	latest := mgr.GetLatestCompletionFor(task2ID)
+	require.NotNil(t, latest)
+	assert.Equal(t, "Failed to complete task", latest.Content)
 
 	// Test duplicate completion - should just log a warning, no error
 	completionDupe := plan.NewCompletionItem("Completed task", task1ID).ToUnion()
@@ -250,6 +258,94 @@ func TestManagerHandleInvalidItems(t *testing.T) { //nolint:funlen
 			},
 			errorContains: []string{"does not exist to update"},
 		},
+		{
+			name: "task add unknown parent",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).SetParent("task2").ToUnion(),
+			},
+			errorContains: []string{"unknown parent ID"},
+		},
+		{
+			name: "task add with itself as parent",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).SetParent("task1").ToUnion(),
+			},
+			errorContains: []string{"can't be its own parent"},
+		},
+		{
+			name: "task add parent is not a task",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("owner_task", "owner task", plan.OperationAdd).ToUnion(),
+				plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
+					SetOwners("owner_task").SetID("context1").ToUnion(),
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).SetParent("context1").ToUnion(),
+			},
+			errorContains: []string{"not a task"},
+		},
+		{
+			name: "task add dependency is not a task",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("owner_task", "owner task", plan.OperationAdd).ToUnion(),
+				plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
+					SetOwners("owner_task").SetID("context1").ToUnion(),
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).SetDependencies("context1").ToUnion(),
+			},
+			errorContains: []string{"not a task"},
+		},
+		{
+			name: "context add unknown owner",
+			items: []*plan.ItemUnion{
+				plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
+					SetOwners("ghost").SetID("context1").ToUnion(),
+			},
+			errorContains: []string{"unknown owner IDs"},
+		},
+		{
+			name: "context add owner is not a task",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).ToUnion(),
+				plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
+					SetOwners("task1").SetID("context1").ToUnion(),
+				plan.NewContextItem(plan.ContextTypeCode, "more code", plan.OperationAdd).
+					SetOwners("context1").SetID("context2").ToUnion(),
+			},
+			errorContains: []string{"not a task"},
+		},
+		{
+			name: "context update unknown owner",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).ToUnion(),
+				plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
+					SetOwners("task1").SetID("context1").ToUnion(),
+				plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationUpdate).
+					SetOwners("ghost").SetID("context1").ToUnion(),
+			},
+			errorContains: []string{"unknown owner IDs"},
+		},
+		{
+			name: "task add depends on itself",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).SetDependencies("task1").ToUnion(),
+			},
+			errorContains: []string{"can't depend on itself"},
+		},
+		{
+			name: "task update unknown parent",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("task1", "task content", plan.OperationAdd).ToUnion(),
+				plan.NewTaskItem("task1", "task content", plan.OperationUpdate).SetParent("task2").ToUnion(),
+			},
+			errorContains: []string{"unknown parent ID"},
+		},
+		{
+			name: "task update parent cycle",
+			items: []*plan.ItemUnion{
+				plan.NewTaskItem("task1", "task 1 content", plan.OperationAdd).ToUnion(),
+				plan.NewTaskItem("task2", "task 2 content", plan.OperationAdd).SetParent("task1").ToUnion(),
+				plan.NewTaskItem("task1", "task 1 content", plan.OperationUpdate).SetParent("task2").ToUnion(),
+			},
+			errorContains: []string{"would create a cycle"},
+		},
 	}
 
 	for _, test := range tests {
@@ -275,6 +371,29 @@ func TestManagerHandleInvalidItems(t *testing.T) { //nolint:funlen
 			}
 		})
 	}
+}
+
+func TestManagerTaskParentHierarchy(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := createTestManager(t)
+
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("parent_task", "parent task", plan.OperationAdd).ToUnion()))
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("child_task", "child task", plan.OperationAdd).
+		SetParent("parent_task").ToUnion()))
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("grandchild_task", "grandchild task", plan.OperationAdd).
+		SetParent("child_task").ToUnion()))
+
+	children := mgr.GetChildrenFor("parent_task")
+	require.Len(t, children, 1)
+	assert.Equal(t, "child_task", children[0].ID)
+
+	// Clearing the parent on an update detaches the subtask
+	require.NoError(t, mgr.HandleItem(
+		plan.NewTaskItem("child_task", "child task", plan.OperationUpdate).ToUnion(),
+	))
+
+	assert.Empty(t, mgr.GetChildrenFor("parent_task"))
 }
 
 func TestManagerWritingDisabled(t *testing.T) {
@@ -314,6 +433,156 @@ func TestManagerFromReader(t *testing.T) {
 	}
 
 	assert.True(t, mgr.IsWriting, "expected IsWriting to be true after loading")
+}
+
+func TestManagerRejectsCompletionUpdate(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := createTestManager(t)
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("task1", "task content", plan.OperationAdd).ToUnion()))
+
+	completion := plan.NewCompletionItem("done", "task1")
+	require.NoError(t, mgr.HandleItem(completion.ToUnion()))
+
+	updated := plan.NewCompletionItem("done again", "task1").SetStatus(plan.CompletionStatusPartial)
+	updated.ID = completion.ID
+	updated.Operation = plan.OperationUpdate
+
+	require.ErrorContains(t, mgr.HandleItem(updated.ToUnion()), "can't update completion items")
+}
+
+func TestManagerContextOwnerValidation(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := createTestManager(t)
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("task1", "task content", plan.OperationAdd).ToUnion()))
+	require.NoError(t, mgr.HandleItem(plan.NewContextItem(plan.ContextTypeCode, "code snippet", plan.OperationAdd).
+		SetOwners("task1").
+		SetID("context1").
+		ToUnion()))
+
+	tests := []struct {
+		name          string
+		owners        []string
+		errorContains string
+	}{
+		{
+			name:          "owner references unknown task",
+			owners:        []string{"ghost"},
+			errorContains: "unknown owner IDs",
+		},
+		{
+			name:          "owner references a context item",
+			owners:        []string{"context1"},
+			errorContains: "not a task",
+		},
+		{
+			name:          "owner references a mix of valid and unknown tasks",
+			owners:        []string{"task1", "ghost"},
+			errorContains: "unknown owner IDs",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := mgr.HandleItem(plan.NewContextItem(plan.ContextTypeConstraint, "orphan", plan.OperationAdd).
+				SetOwners(test.owners...).
+				SetID("context_" + test.name).
+				ToUnion())
+			require.ErrorContains(t, err, test.errorContains)
+
+			assert.Nil(t, mgr.GetItemByID("context_"+test.name), "invalid context should not be added")
+		})
+	}
+}
+
+func TestManagerReturnsCopies(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := createTestManager(t)
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("task1", "task content", plan.OperationAdd).ToUnion()))
+	require.NoError(t, mgr.HandleItem(plan.NewCompletionItem("done", "task1").ToUnion()))
+
+	items := mgr.AllItems()
+	require.Len(t, items, 2)
+	items[0] = nil
+
+	assert.Len(t, mgr.AllItems(), 2)
+	assert.NotNil(t, mgr.AllItems()[0])
+
+	completed := mgr.Completed()
+	require.Len(t, completed, 1)
+	completed["task1"] = plan.CompletionStatusFailed
+	delete(completed, "task1")
+
+	assert.Equal(t, map[string]plan.CompletionStatus{"task1": plan.CompletionStatusSuccess}, mgr.Completed())
+}
+
+func TestManagerValidateItems(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := createTestManager(t)
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("existing", "existing task", plan.OperationAdd).ToUnion()))
+
+	validBatch := []*plan.ItemUnion{
+		plan.NewTaskItem("parent", "parent task", plan.OperationAdd).ToUnion(),
+		plan.NewTaskItem("child", "child task", plan.OperationAdd).SetParent("parent").ToUnion(),
+		plan.NewContextItem(plan.ContextTypeConstraint, "constraint", plan.OperationAdd).
+			SetID("ctx").
+			SetOwners("child").
+			ToUnion(),
+	}
+
+	require.NoError(t, mgr.ValidateItems(validBatch))
+	assert.Len(t, mgr.AllItems(), 1, "ValidateItems should not modify the plan")
+
+	invalidBatch := []*plan.ItemUnion{
+		plan.NewTaskItem("new_task", "new task", plan.OperationAdd).ToUnion(),
+		plan.NewContextItem(plan.ContextTypeConstraint, "constraint", plan.OperationAdd).
+			SetID("ctx").
+			SetOwners("ghost").
+			ToUnion(),
+	}
+
+	require.ErrorContains(t, mgr.ValidateItems(invalidBatch), "unknown owner IDs")
+	assert.Len(t, mgr.AllItems(), 1, "failed validation should not modify the plan")
+	assert.Nil(t, mgr.GetItemByID("new_task"), "failed validation should not apply any items in the batch")
+}
+
+func TestManagerApplyItems(t *testing.T) {
+	t.Parallel()
+
+	mgr, buf := createTestManager(t)
+	require.NoError(t, mgr.HandleItem(plan.NewTaskItem("existing", "existing task", plan.OperationAdd).ToUnion()))
+
+	initialBufLen := buf.Len()
+
+	invalidBatch := []*plan.ItemUnion{
+		plan.NewTaskItem("new_task", "new task", plan.OperationAdd).ToUnion(),
+		plan.NewContextItem(plan.ContextTypeConstraint, "constraint", plan.OperationAdd).
+			SetID("ctx").
+			SetOwners("ghost").
+			ToUnion(),
+	}
+
+	require.ErrorContains(t, mgr.ApplyItems(invalidBatch), "unknown owner IDs")
+	assert.Len(t, mgr.AllItems(), 1)
+	assert.Equal(t, initialBufLen, buf.Len(), "failed ApplyItems should not write to log")
+
+	validBatch := []*plan.ItemUnion{
+		plan.NewTaskItem("parent", "parent task", plan.OperationAdd).ToUnion(),
+		plan.NewTaskItem("child", "child task", plan.OperationAdd).SetParent("parent").ToUnion(),
+		plan.NewContextItem(plan.ContextTypeConstraint, "constraint", plan.OperationAdd).
+			SetID("ctx").
+			SetOwners("child").
+			ToUnion(),
+	}
+
+	require.NoError(t, mgr.ApplyItems(validBatch))
+	assert.Len(t, mgr.AllItems(), 4)
+	assert.Greater(t, buf.Len(), initialBufLen)
 }
 
 // Concurrency Tests
