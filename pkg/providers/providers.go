@@ -237,6 +237,12 @@ var gemini = llms.ModelInfos{ //nolint:gochecknoglobals
 	},
 	{
 		Provider:            llms.LLMTypeGemini,
+		Model:               string(interactions.ModelGeminiHelium),
+		Aliases:             []string{"helium"},
+		ContextWindowTokens: 1_048_576,
+	},
+	{
+		Provider:            llms.LLMTypeGemini,
 		Model:               string(interactions.ModelGemini4Hydrogen),
 		Aliases:             []string{"hydrogen", "hydrogen4"},
 		ContextWindowTokens: 1_048_576,
