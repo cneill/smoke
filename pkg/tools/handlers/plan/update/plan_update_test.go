@@ -3,6 +3,7 @@ package planupdate_test
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/cneill/smoke/pkg/plan"
@@ -15,7 +16,17 @@ import (
 func seedPlan(t *testing.T) *plan.Manager {
 	t.Helper()
 
+	return seedNamedPlan(t, "Test Plan")
+}
+
+func seedNamedPlan(t *testing.T, name string) *plan.Manager {
+	t.Helper()
+
 	manager := plan.NewManager(&bytes.Buffer{})
+
+	if name != "" {
+		require.NoError(t, manager.UpdateMetadata(plan.MetadataUpdate{Name: &name}))
+	}
 
 	require.NoError(t, manager.HandleItem(
 		plan.NewTaskItem("parent_task", "parent task content", plan.OperationAdd).ToUnion(),
@@ -221,6 +232,115 @@ func TestPlanUpdateRejectsInvalidArguments(t *testing.T) {
 			_, err := tool.Run(context.Background(), test.args)
 			require.ErrorIs(t, err, tools.ErrArguments)
 			require.ErrorContains(t, err, test.errorContains)
+		})
+	}
+}
+
+func TestPlanUpdateMetadata(t *testing.T) { //nolint:funlen
+	t.Parallel()
+
+	tests := []struct {
+		name                string
+		seedName            string
+		seedDescription     string
+		args                tools.Args
+		expectedErr         string
+		expectedName        string
+		expectedDescription string
+		expectedOutput      string
+	}{
+		{
+			name:                "metadata-only rename keeps description",
+			seedName:            "Test Plan",
+			seedDescription:     "Old description.",
+			args:                tools.Args{"metadata": map[string]any{"name": "Refactor Service Layer Validation"}},
+			expectedName:        "Refactor Service Layer Validation",
+			expectedDescription: "Old description.",
+			expectedOutput:      "Updated plan metadata",
+		},
+		{
+			name:                "empty description clears it",
+			seedName:            "Test Plan",
+			seedDescription:     "Old description.",
+			args:                tools.Args{"metadata": map[string]any{"description": ""}},
+			expectedName:        "Test Plan",
+			expectedDescription: "",
+			expectedOutput:      "Updated plan metadata",
+		},
+		{
+			name:     "metadata can be updated alongside items",
+			seedName: "Test Plan",
+			args: tools.Args{
+				"metadata": map[string]any{"name": "  Renamed\nPlan ", "description": " Updated   description. "},
+				"tasks":    []any{map[string]any{"id": "child_task", "content": "updated child content"}},
+			},
+			expectedName:        "Renamed Plan",
+			expectedDescription: "Updated description.",
+			expectedOutput:      "Updated tasks with IDs child_task; plan metadata",
+		},
+		{
+			name: "unnamed plan can be named while updating items",
+			args: tools.Args{
+				"metadata": map[string]any{"name": "Named On First Update"},
+				"tasks":    []any{map[string]any{"id": "child_task", "content": "updated child content"}},
+			},
+			expectedName:   "Named On First Update",
+			expectedOutput: "Updated tasks with IDs child_task; plan metadata",
+		},
+		{
+			name:        "unnamed plan rejected without metadata name",
+			args:        tools.Args{"tasks": []any{map[string]any{"id": "child_task", "content": "updated child content"}}},
+			expectedErr: "plan name is required",
+		},
+		{
+			name:         "clearing the name is rejected",
+			seedName:     "Test Plan",
+			args:         tools.Args{"metadata": map[string]any{"name": ""}},
+			expectedErr:  "plan name is required",
+			expectedName: "Test Plan",
+		},
+		{
+			name:         "name over max length is rejected",
+			seedName:     "Test Plan",
+			args:         tools.Args{"metadata": map[string]any{"name": strings.Repeat("a", plan.MaxNameLength+1)}},
+			expectedErr:  "max is 64",
+			expectedName: "Test Plan",
+		},
+		{
+			name:         "description over max length is rejected",
+			seedName:     "Test Plan",
+			args:         tools.Args{"metadata": map[string]any{"description": strings.Repeat("d", plan.MaxDescriptionLength+1)}},
+			expectedErr:  "max is 256",
+			expectedName: "Test Plan",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager := seedNamedPlan(t, test.seedName)
+			if test.seedDescription != "" {
+				require.NoError(t, manager.UpdateMetadata(plan.MetadataUpdate{
+					Description: &test.seedDescription,
+				}))
+			}
+
+			tool := newUpdateTool(t, manager)
+
+			out, err := tool.Run(context.Background(), test.args)
+			if test.expectedErr != "" {
+				require.ErrorIs(t, err, tools.ErrArguments)
+				require.ErrorContains(t, err, test.expectedErr)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, out)
+				assert.Contains(t, out.Text, test.expectedOutput)
+			}
+
+			metadata := manager.Metadata()
+			assert.Equal(t, test.expectedName, metadata.Name)
+			assert.Equal(t, test.expectedDescription, metadata.Description)
 		})
 	}
 }

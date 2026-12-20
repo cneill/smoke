@@ -26,10 +26,11 @@ type Manager struct {
 	writerMutex sync.Mutex
 	metadata    Metadata
 
-	items     []*ItemUnion
-	completed map[string]CompletionStatus // completed contains the Item's ID and its current (final) status
-	updated   map[string]int              // updated contains the ID and the index of the latest updated version
-	itemMutex sync.RWMutex
+	items         []*ItemUnion
+	completed     map[string]CompletionStatus // completed contains the Item's ID and its current (final) status
+	updated       map[string]int              // updated contains the ID and the index of the latest updated version
+	itemMutex     sync.RWMutex
+	metadataMutex sync.RWMutex
 }
 
 func NewManager(writer io.Writer) *Manager {
@@ -429,6 +430,44 @@ func (m *Manager) Teardown() error {
 	return nil
 }
 
+// Metadata returns a copy of the plan's metadata.
+func (m *Manager) Metadata() Metadata {
+	m.metadataMutex.RLock()
+	defer m.metadataMutex.RUnlock()
+
+	return m.metadata
+}
+
+// ValidateMetadata reports whether applying update to the plan's metadata would leave it valid, without modifying the
+// plan. A plan must always end up with a name, so an unnamed plan can't be validated without setting a name.
+func (m *Manager) ValidateMetadata(update MetadataUpdate) error {
+	return m.Metadata().WithUpdate(update).OK()
+}
+
+// UpdateMetadata validates and applies a partial metadata update, then persists the metadata file. A zero update is a
+// no-op. In-memory managers (no plan log path) only update their in-memory metadata.
+func (m *Manager) UpdateMetadata(update MetadataUpdate) error {
+	if update.IsZero() {
+		return nil
+	}
+
+	m.metadataMutex.Lock()
+	defer m.metadataMutex.Unlock()
+
+	updated := m.metadata.WithUpdate(update)
+	if err := updated.OK(); err != nil {
+		return err
+	}
+
+	if err := m.writeMetadata(updated); err != nil {
+		return fmt.Errorf("failed to write plan metadata: %w", err)
+	}
+
+	m.metadata = updated
+
+	return nil
+}
+
 // completedTasks returns the latest version of each task with a terminal completion status, in first-add order.
 func (m *Manager) completedTasks() []*TaskItem {
 	m.itemMutex.RLock()
@@ -767,42 +806,50 @@ func (m *Manager) ensureWriterLocked() error {
 		return nil
 	}
 
-	if m.metadata.LogPath == "" {
+	metadata := m.Metadata()
+
+	if metadata.LogPath == "" {
 		return fmt.Errorf("plan manager has no writer or path")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(m.metadata.LogPath), 0o755); err != nil {
-		return fmt.Errorf("failed to create plan directory for %q: %w", m.metadata.LogPath, err)
+	if err := os.MkdirAll(filepath.Dir(metadata.LogPath), 0o755); err != nil {
+		return fmt.Errorf("failed to create plan directory for %q: %w", metadata.LogPath, err)
 	}
 
-	planFile, err := os.OpenFile(m.metadata.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	planFile, err := os.OpenFile(metadata.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		return fmt.Errorf("failed to create plan file %q: %w", m.metadata.LogPath, err)
+		return fmt.Errorf("failed to create plan file %q: %w", metadata.LogPath, err)
 	}
 
 	m.writer = planFile
 
-	if err := m.writeMetadata(); err != nil {
+	if err := m.writeMetadata(metadata); err != nil {
 		return fmt.Errorf("failed to write plan metadata: %w", err)
 	}
 
 	return nil
 }
 
-func (m *Manager) writeMetadata() error {
-	if err := os.MkdirAll(m.metadata.BucketPath, 0o755); err != nil {
-		return fmt.Errorf("failed to create plan bucket %q: %w", m.metadata.BucketPath, err)
+// writeMetadata writes the plan's metadata file. It is a no-op for in-memory managers, which have no log path.
+func (m *Manager) writeMetadata(metadata Metadata) error {
+	if metadata.LogPath == "" {
+		return nil
 	}
 
-	data, err := json.MarshalIndent(m.metadata, "", "  ")
+	path := metadata.FilePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("failed to create plan bucket %q: %w", filepath.Dir(path), err)
+	}
+
+	data, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal plan metadata: %w", err)
 	}
 
 	data = append(data, '\n')
 
-	if err := smokefs.AtomicWrite(m.metadata.metadataPath, data, 0o644); err != nil {
-		return fmt.Errorf("failed to write plan metadata %q: %w", m.metadata.metadataPath, err)
+	if err := smokefs.AtomicWrite(path, data, 0o644); err != nil {
+		return fmt.Errorf("failed to write plan metadata %q: %w", path, err)
 	}
 
 	return nil

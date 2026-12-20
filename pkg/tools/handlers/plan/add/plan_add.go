@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/cneill/smoke/pkg/plan"
 	"github.com/cneill/smoke/pkg/tools"
@@ -22,6 +23,10 @@ const (
 	ParamContextContent = "content"
 	ParamContextID      = "id"
 	ParamContextOwners  = "owners"
+
+	ParamMetadata            = "metadata"
+	ParamMetadataName        = "name"
+	ParamMetadataDescription = "description"
 )
 
 type PlanAdd struct {
@@ -41,11 +46,13 @@ func (p *PlanAdd) Name() string { return tools.NamePlanAdd }
 func (p *PlanAdd) Description() string {
 	examples := tools.CollectExamples(p.Examples()...)
 
-	return "Add tasks/subtasks and/or context items to the plan. Use subtasks for work spanning multiple " +
-		"files/functions extensively; consolidate small related edits into one task. Tasks are processed in order, " +
-		"so any ID referenced by `parent_id` or `dependencies` must already exist or appear earlier in the same call. " +
-		"Task and context IDs share a single namespace (an ID may be used only once across both item types); IDs " +
-		"must be non-empty, contain no whitespace, and appear at most once per list." +
+	return "Add tasks/subtasks and/or context items to the plan, and/or set the plan's name and description via " +
+		"`metadata`. Every plan must have a name: if the plan doesn't have one yet, include `metadata.name` in this " +
+		"call. Use subtasks for work spanning multiple files/functions extensively; consolidate small related edits " +
+		"into one task. Tasks are processed in order, so any ID referenced by `parent_id` or `dependencies` must " +
+		"already exist or appear earlier in the same call. Task and context IDs share a single namespace (an ID may " +
+		"be used only once across both item types); IDs must be non-empty, contain no whitespace, and appear at most " +
+		"once per list." +
 		examples
 }
 
@@ -54,8 +61,12 @@ func (p *PlanAdd) SetPlanManager(manager *plan.Manager) { p.PlanManager = manage
 func (p *PlanAdd) Examples() tools.Examples {
 	return tools.Examples{
 		{
-			Description: "Add a parent task, two subtasks with a dependency, and a context item",
+			Description: "Add a named plan, a parent task, two subtasks with a dependency, and a context item",
 			Args: tools.Args{
+				ParamMetadata: tools.Args{
+					ParamMetadataName:        "Migrate Authentication to JWT Tokens",
+					ParamMetadataDescription: "Replace session cookies with signed JWTs and update HTTP middleware.",
+				},
 				ParamTasks: []tools.Args{
 					{
 						ParamTasksID:      "auth_jwt",
@@ -88,41 +99,8 @@ func (p *PlanAdd) Examples() tools.Examples {
 
 func (p *PlanAdd) Params() tools.Params {
 	return tools.Params{
-		{
-			Key:         ParamTasks,
-			Description: "Tasks to add.",
-			Type:        tools.ParamTypeArray,
-			Required:    false,
-			ItemType:    tools.ParamTypeObject,
-			NestedParams: tools.Params{
-				{
-					Key:         ParamTasksID,
-					Description: "Short, unique task ID (no whitespace; shared namespace with context IDs).",
-					Type:        tools.ParamTypeString,
-					Required:    true,
-				},
-				{
-					Key: ParamTasksContent,
-					Description: "Concise task description with enough detail to implement even after a " +
-						"conversation reset.",
-					Type:     tools.ParamTypeString,
-					Required: true,
-				},
-				{
-					Key:         ParamTasksParentID,
-					Description: "Parent task ID if this is a subtask.",
-					Type:        tools.ParamTypeString,
-					Required:    false,
-				},
-				{
-					Key:         ParamTasksDependencies,
-					Description: "IDs of tasks that must be completed before this task (no duplicates).",
-					Type:        tools.ParamTypeArray,
-					ItemType:    tools.ParamTypeString,
-					Required:    false,
-				},
-			},
-		},
+		metadataParam(),
+		tasksParam(),
 		{
 			Key:         ParamContext,
 			Description: "Context items to associate with tasks.",
@@ -169,9 +147,84 @@ func (p *PlanAdd) Params() tools.Params {
 	}
 }
 
+func metadataParam() tools.Param {
+	return tools.Param{
+		Key: ParamMetadata,
+		Description: "Plan-level metadata for the plan as a whole (not for individual tasks). Omit to leave the " +
+			"plan's name and description unchanged.",
+		Type:     tools.ParamTypeObject,
+		Required: false,
+		NestedParams: tools.Params{
+			{
+				Key: ParamMetadataName,
+				Description: fmt.Sprintf(
+					"Short single-line plan name (max %d characters; inner whitespace is collapsed to single "+
+						"spaces). Required if the plan has no name yet, and can't be cleared.",
+					plan.MaxNameLength,
+				),
+				Type:     tools.ParamTypeString,
+				Required: false,
+			},
+			{
+				Key: ParamMetadataDescription,
+				Description: fmt.Sprintf(
+					"Optional single-line plan description (max %d characters; inner whitespace is collapsed to "+
+						"single spaces). Pass \"\" to clear it.",
+					plan.MaxDescriptionLength,
+				),
+				Type:     tools.ParamTypeString,
+				Required: false,
+			},
+		},
+	}
+}
+
+func tasksParam() tools.Param {
+	return tools.Param{
+		Key:         ParamTasks,
+		Description: "Tasks to add.",
+		Type:        tools.ParamTypeArray,
+		Required:    false,
+		ItemType:    tools.ParamTypeObject,
+		NestedParams: tools.Params{
+			{
+				Key:         ParamTasksID,
+				Description: "Short, unique task ID (no whitespace; shared namespace with context IDs).",
+				Type:        tools.ParamTypeString,
+				Required:    true,
+			},
+			{
+				Key: ParamTasksContent,
+				Description: "Concise task description with enough detail to implement even after a " +
+					"conversation reset.",
+				Type:     tools.ParamTypeString,
+				Required: true,
+			},
+			{
+				Key:         ParamTasksParentID,
+				Description: "Parent task ID if this is a subtask.",
+				Type:        tools.ParamTypeString,
+				Required:    false,
+			},
+			{
+				Key:         ParamTasksDependencies,
+				Description: "IDs of tasks that must be completed before this task (no duplicates).",
+				Type:        tools.ParamTypeArray,
+				ItemType:    tools.ParamTypeString,
+				Required:    false,
+			},
+		},
+	}
+}
+
 func (p *PlanAdd) Run(_ context.Context, args tools.Args) (*tools.Output, error) {
 	if p.PlanManager == nil {
 		return nil, fmt.Errorf("plan manager not set")
+	}
+
+	metadataUpdate := metadataUpdateFromArgs(args)
+	if err := p.PlanManager.ValidateMetadata(metadataUpdate); err != nil {
+		return nil, fmt.Errorf("%w: plan metadata: %w", tools.ErrArguments, err)
 	}
 
 	var (
@@ -191,16 +244,22 @@ func (p *PlanAdd) Run(_ context.Context, args tools.Args) (*tools.Output, error)
 	allItems = append(allItems, taskItems...)
 	allItems = append(allItems, contextItems...)
 
-	if len(allItems) == 0 {
+	if len(allItems) == 0 && metadataUpdate.IsZero() {
 		return nil, fmt.Errorf("%w: nothing to add", tools.ErrArguments)
 	}
 
-	if err := p.PlanManager.ApplyItems(allItems); err != nil {
+	if len(allItems) > 0 {
+		if err := p.PlanManager.ApplyItems(allItems); err != nil {
+			return nil, err //nolint:wrapcheck
+		}
+	}
+
+	if err := p.PlanManager.UpdateMetadata(metadataUpdate); err != nil {
 		return nil, err //nolint:wrapcheck
 	}
 
 	output := &tools.Output{
-		Text: fmt.Sprintf("Added %d tasks and %d context items", len(taskItems), len(contextItems)),
+		Text: addOutput(len(taskItems), len(contextItems), !metadataUpdate.IsZero()),
 	}
 
 	return output, nil
@@ -250,4 +309,30 @@ func (p *PlanAdd) buildContext(context []tools.Args) []*plan.ItemUnion {
 	}
 
 	return items
+}
+
+func metadataUpdateFromArgs(args tools.Args) plan.MetadataUpdate {
+	metadataArgs := args.GetArgsObject(ParamMetadata)
+	if metadataArgs == nil {
+		return plan.MetadataUpdate{}
+	}
+
+	return plan.MetadataUpdate{
+		Name:        metadataArgs.GetString(ParamMetadataName),
+		Description: metadataArgs.GetString(ParamMetadataDescription),
+	}
+}
+
+func addOutput(taskCount, contextCount int, metadataChanged bool) string {
+	parts := []string{}
+
+	if taskCount > 0 || contextCount > 0 {
+		parts = append(parts, fmt.Sprintf("Added %d tasks and %d context items", taskCount, contextCount))
+	}
+
+	if metadataChanged {
+		parts = append(parts, "Updated plan metadata")
+	}
+
+	return strings.Join(parts, "; ")
 }

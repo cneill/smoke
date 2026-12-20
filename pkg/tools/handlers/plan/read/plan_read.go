@@ -3,6 +3,7 @@ package planread
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/cneill/smoke/pkg/plan"
 	"github.com/cneill/smoke/pkg/tools"
@@ -105,9 +106,28 @@ func (p *PlanRead) Run(_ context.Context, args tools.Args) (*tools.Output, error
 		}
 	}
 
+	if header := planHeader(p.PlanManager.Metadata()); header != "" {
+		content = header + "\n\n" + content
+	}
+
 	output := &tools.Output{
 		Text: content,
 	}
 
 	return output, nil
+}
+
+// planHeader renders the plan's name and description as Markdown, or an empty string when the plan has neither.
+func planHeader(metadata plan.Metadata) string {
+	sections := []string{}
+
+	if metadata.Name != "" {
+		sections = append(sections, "# "+metadata.Name)
+	}
+
+	if metadata.Description != "" {
+		sections = append(sections, metadata.Description)
+	}
+
+	return strings.Join(sections, "\n\n")
 }

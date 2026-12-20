@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/cneill/smoke/pkg/llmctx/modes"
 	"github.com/cneill/smoke/pkg/llms"
+	"github.com/cneill/smoke/pkg/plan"
 	"github.com/cneill/smoke/pkg/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -226,4 +227,33 @@ func TestSetupPlanManagerUsesSessionIDAndStartNewPlanGeneratesFreshID(t *testing
 	require.NoError(t, smokeInstance.StartNewPlan())
 	assert.NotEmpty(t, smokeInstance.CurrentPlan().PlanID)
 	assert.NotEqual(t, sessionID, smokeInstance.CurrentPlan().PlanID)
+}
+
+func TestCurrentPlanReflectsMetadataUpdates(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	store, err := plan.NewStore(t.TempDir())
+	require.NoError(t, err)
+
+	manager, metadata, err := store.NewLazyManager("main", "")
+	require.NoError(t, err)
+
+	smokeInstance := &Smoke{}
+	smokeInstance.setActivePlan(manager, metadata)
+
+	name := "Migrate Authentication to JWT Tokens"
+	description := "Replace session cookies with signed JWTs."
+	require.NoError(t, manager.UpdateMetadata(plan.MetadataUpdate{Name: &name, Description: &description}))
+
+	current := smokeInstance.CurrentPlan()
+	assert.Equal(t, metadata.PlanID, current.PlanID)
+	assert.Equal(t, name, current.Name)
+	assert.Equal(t, description, current.Description)
+}
+
+func TestCurrentPlanFallsBackToActivePlanWithoutManager(t *testing.T) {
+	t.Parallel()
+
+	smokeInstance := &Smoke{activePlan: plan.Metadata{PlanID: "plan-1", Name: "Fallback Plan"}}
+	assert.Equal(t, "Fallback Plan", smokeInstance.CurrentPlan().Name)
 }

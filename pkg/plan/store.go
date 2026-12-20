@@ -16,11 +16,12 @@ import (
 const (
 	metadataVersion = 1
 	metadataSuffix  = ".meta.json"
+
+	MaxNameLength        = 64
+	MaxDescriptionLength = 256
 )
 
 type Metadata struct {
-	metadataPath string `json:"-"`
-
 	Version     int       `json:"version"`
 	ProjectPath string    `json:"project_path"`
 	ProjectSlug string    `json:"project_slug"`
@@ -29,13 +30,15 @@ type Metadata struct {
 	BucketPath  string    `json:"bucket_path"`
 	SessionName string    `json:"session_name"`
 	PlanID      string    `json:"plan_id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
 	LogPath     string    `json:"log_path"`
 	CreatedAt   time.Time `json:"created_at"`
 	LastUsedAt  time.Time `json:"last_used_at"`
 }
 
 func (m Metadata) FilePath() string {
-	return filepath.Join(m.LogPath, m.PlanID+metadataSuffix)
+	return filepath.Join(filepath.Dir(m.LogPath), m.PlanID+metadataSuffix)
 }
 
 func (m Metadata) SortTime() time.Time {
@@ -47,7 +50,20 @@ func (m Metadata) SortTime() time.Time {
 }
 
 func (m Metadata) DisplayName() string {
-	return fmt.Sprintf("%s (%s, %s)", m.PlanID, m.SessionName, m.SortTime().UTC().Format(time.DateTime))
+	if m.Name != "" {
+		return m.Name
+	}
+
+	return fmt.Sprintf("%s (%s)", m.PlanID, m.sessionAndTime())
+}
+
+// Details returns a single-line summary of the plan's ID, session, and sort time.
+func (m Metadata) Details() string {
+	return fmt.Sprintf("%s, %s", m.PlanID, m.sessionAndTime())
+}
+
+func (m Metadata) sessionAndTime() string {
+	return fmt.Sprintf("%s, %s", m.SessionName, m.SortTime().Local().Format(time.DateTime)) //nolint:gosmopolitan
 }
 
 type Store struct {
@@ -95,12 +111,13 @@ func (s *Store) Open(planID string) (*Manager, Metadata, error) {
 		return nil, Metadata{}, fmt.Errorf("plan %q belongs to different project %q", planID, metadata.ProjectPath)
 	}
 
+	metadata.LastUsedAt = time.Now().UTC()
+
 	manager, err := ManagerFromMetadata(metadata)
 	if err != nil {
 		return nil, Metadata{}, err
 	}
 
-	metadata.LastUsedAt = time.Now().UTC()
 	if err := s.WriteMetadata(metadata); err != nil {
 		return nil, Metadata{}, err
 	}
@@ -204,17 +221,16 @@ func (s *Store) newMetadata(sessionName, planID string) Metadata {
 	now := time.Now().UTC()
 
 	return Metadata{
-		metadataPath: s.Bucket.FilePath(planID + metadataSuffix),
-		Version:      metadataVersion,
-		ProjectPath:  s.Bucket.ProjectPath,
-		ProjectSlug:  s.Bucket.Slug(),
-		ProjectHash:  s.Bucket.Hash(),
-		BucketName:   s.Bucket.Name(),
-		BucketPath:   s.Bucket.Path(),
-		SessionName:  sessionName,
-		PlanID:       planID,
-		LogPath:      s.Bucket.FilePath(planID + ".jsonl"),
-		CreatedAt:    now,
-		LastUsedAt:   now,
+		Version:     metadataVersion,
+		ProjectPath: s.Bucket.ProjectPath,
+		ProjectSlug: s.Bucket.Slug(),
+		ProjectHash: s.Bucket.Hash(),
+		BucketName:  s.Bucket.Name(),
+		BucketPath:  s.Bucket.Path(),
+		SessionName: sessionName,
+		PlanID:      planID,
+		LogPath:     s.Bucket.FilePath(planID + ".jsonl"),
+		CreatedAt:   now,
+		LastUsedAt:  now,
 	}
 }

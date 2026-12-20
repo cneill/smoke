@@ -23,6 +23,10 @@ const (
 	ParamContextContent = "content"
 	ParamContextID      = "id"
 	ParamContextOwners  = "owners"
+
+	ParamMetadata            = "metadata"
+	ParamMetadataName        = "name"
+	ParamMetadataDescription = "description"
 )
 
 type PlanUpdate struct {
@@ -42,11 +46,13 @@ func (p *PlanUpdate) Name() string { return tools.NamePlanUpdate }
 func (p *PlanUpdate) Description() string {
 	examples := tools.CollectExamples(p.Examples()...)
 
-	return "Update existing tasks and/or context items by ID. Updates are validated and applied in order " +
-		"(tasks first, then context), so clear conflicting parent/dependency links before introducing new ones. " +
-		"Omitted fields keep their current values. Pass \"\" for `parent_id` to detach a task, or `[]` for " +
-		"`dependencies`/`owners` to clear them. IDs must be non-empty, contain no whitespace, and each ID may " +
-		"appear at most once per call; task and context IDs share a single namespace." + examples
+	return "Update existing tasks and/or context items by ID, and/or the plan's name and description via " +
+		"`metadata`. Every plan must have a name: if the plan has none yet, include `metadata.name` in this call. " +
+		"Updates are validated and applied in order (tasks first, then context), so clear conflicting " +
+		"parent/dependency links before introducing new ones. Omitted fields keep their current values. Pass \"\" " +
+		"for `parent_id` to detach a task, or `[]` for `dependencies`/`owners` to clear them. IDs must be non-empty, " +
+		"contain no whitespace, and each ID may appear at most once per call; task and context IDs share a single " +
+		"namespace." + examples
 }
 
 func (p *PlanUpdate) SetPlanManager(manager *plan.Manager) { p.PlanManager = manager }
@@ -54,8 +60,13 @@ func (p *PlanUpdate) SetPlanManager(manager *plan.Manager) { p.PlanManager = man
 func (p *PlanUpdate) Examples() tools.Examples {
 	return tools.Examples{
 		{
-			Description: "Partially update a task (re-parent and replace dependencies) and reassign a context item's owners",
+			Description: "Partially update a task (re-parent and replace dependencies), reassign a context item's " +
+				"owners, and rename the plan",
 			Args: tools.Args{
+				ParamMetadata: tools.Args{
+					ParamMetadataName:        "Refactor Service Layer Validation",
+					ParamMetadataDescription: "Centralize input validation and update the service layer callers.",
+				},
 				ParamTasks: []tools.Args{
 					{
 						ParamTasksID:           "validate_input",
@@ -76,40 +87,8 @@ func (p *PlanUpdate) Examples() tools.Examples {
 
 func (p *PlanUpdate) Params() tools.Params {
 	return tools.Params{
-		{
-			Key:         ParamTasks,
-			Description: "Existing tasks to update.",
-			Type:        tools.ParamTypeArray,
-			Required:    false,
-			ItemType:    tools.ParamTypeObject,
-			NestedParams: tools.Params{
-				{
-					Key:         ParamTasksID,
-					Description: "ID of the existing task (no whitespace).",
-					Type:        tools.ParamTypeString,
-					Required:    true,
-				},
-				{
-					Key:         ParamTasksContent,
-					Description: "Updated task description.",
-					Type:        tools.ParamTypeString,
-					Required:    false,
-				},
-				{
-					Key:         ParamTasksParentID,
-					Description: "New parent task ID, or \"\" to detach.",
-					Type:        tools.ParamTypeString,
-					Required:    false,
-				},
-				{
-					Key:         ParamTasksDependencies,
-					Description: "Full replacement list of dependency task IDs (pass [] to clear; no duplicates).",
-					Type:        tools.ParamTypeArray,
-					ItemType:    tools.ParamTypeString,
-					Required:    false,
-				},
-			},
-		},
+		metadataParam(),
+		tasksParam(),
 		{
 			Key:         ParamContext,
 			Description: "Existing context items to update.",
@@ -157,9 +136,83 @@ func (p *PlanUpdate) Params() tools.Params {
 	}
 }
 
+func metadataParam() tools.Param {
+	return tools.Param{
+		Key: ParamMetadata,
+		Description: "Plan-level metadata for the plan as a whole (not for individual tasks). Omit to leave the " +
+			"plan's name and description unchanged.",
+		Type:     tools.ParamTypeObject,
+		Required: false,
+		NestedParams: tools.Params{
+			{
+				Key: ParamMetadataName,
+				Description: fmt.Sprintf(
+					"Short single-line plan name (max %d characters; inner whitespace is collapsed to single spaces). "+
+						"Required if the plan has no name yet, and can't be cleared.",
+					plan.MaxNameLength,
+				),
+				Type:     tools.ParamTypeString,
+				Required: false,
+			},
+			{
+				Key: ParamMetadataDescription,
+				Description: fmt.Sprintf(
+					"Optional single-line plan description (max %d characters; inner whitespace is collapsed to "+
+						"single spaces). Pass \"\" to clear it.",
+					plan.MaxDescriptionLength,
+				),
+				Type:     tools.ParamTypeString,
+				Required: false,
+			},
+		},
+	}
+}
+
+func tasksParam() tools.Param {
+	return tools.Param{
+		Key:         ParamTasks,
+		Description: "Existing tasks to update.",
+		Type:        tools.ParamTypeArray,
+		Required:    false,
+		ItemType:    tools.ParamTypeObject,
+		NestedParams: tools.Params{
+			{
+				Key:         ParamTasksID,
+				Description: "ID of the existing task (no whitespace).",
+				Type:        tools.ParamTypeString,
+				Required:    true,
+			},
+			{
+				Key:         ParamTasksContent,
+				Description: "Updated task description.",
+				Type:        tools.ParamTypeString,
+				Required:    false,
+			},
+			{
+				Key:         ParamTasksParentID,
+				Description: "New parent task ID, or \"\" to detach.",
+				Type:        tools.ParamTypeString,
+				Required:    false,
+			},
+			{
+				Key:         ParamTasksDependencies,
+				Description: "Full replacement list of dependency task IDs (pass [] to clear; no duplicates).",
+				Type:        tools.ParamTypeArray,
+				ItemType:    tools.ParamTypeString,
+				Required:    false,
+			},
+		},
+	}
+}
+
 func (p *PlanUpdate) Run(_ context.Context, args tools.Args) (*tools.Output, error) {
 	if p.PlanManager == nil {
 		return nil, fmt.Errorf("plan manager not set")
+	}
+
+	metadataUpdate := metadataUpdateFromArgs(args)
+	if err := p.PlanManager.ValidateMetadata(metadataUpdate); err != nil {
+		return nil, fmt.Errorf("%w: plan metadata: %w", tools.ErrArguments, err)
 	}
 
 	taskItems, contextItems, err := p.buildItems(args)
@@ -167,7 +220,7 @@ func (p *PlanUpdate) Run(_ context.Context, args tools.Args) (*tools.Output, err
 		return nil, err
 	}
 
-	if len(taskItems) == 0 && len(contextItems) == 0 {
+	if len(taskItems) == 0 && len(contextItems) == 0 && metadataUpdate.IsZero() {
 		return nil, fmt.Errorf("%w: nothing to update", tools.ErrArguments)
 	}
 
@@ -175,11 +228,17 @@ func (p *PlanUpdate) Run(_ context.Context, args tools.Args) (*tools.Output, err
 	allItems = append(allItems, taskItems...)
 	allItems = append(allItems, contextItems...)
 
-	if err := p.PlanManager.ApplyItems(allItems); err != nil {
+	if len(allItems) > 0 {
+		if err := p.PlanManager.ApplyItems(allItems); err != nil {
+			return nil, err //nolint:wrapcheck
+		}
+	}
+
+	if err := p.PlanManager.UpdateMetadata(metadataUpdate); err != nil {
 		return nil, err //nolint:wrapcheck
 	}
 
-	return &tools.Output{Text: updateOutput(taskItems, contextItems)}, nil
+	return &tools.Output{Text: updateOutput(taskItems, contextItems, !metadataUpdate.IsZero())}, nil
 }
 
 func (p *PlanUpdate) buildItems(args tools.Args) ([]*plan.ItemUnion, []*plan.ItemUnion, error) {
@@ -309,7 +368,19 @@ func (p *PlanUpdate) buildContext(context []tools.Args) ([]*plan.ItemUnion, erro
 	return items, nil
 }
 
-func updateOutput(taskItems, contextItems []*plan.ItemUnion) string {
+func metadataUpdateFromArgs(args tools.Args) plan.MetadataUpdate {
+	metadataArgs := args.GetArgsObject(ParamMetadata)
+	if metadataArgs == nil {
+		return plan.MetadataUpdate{}
+	}
+
+	return plan.MetadataUpdate{
+		Name:        metadataArgs.GetString(ParamMetadataName),
+		Description: metadataArgs.GetString(ParamMetadataDescription),
+	}
+}
+
+func updateOutput(taskItems, contextItems []*plan.ItemUnion, metadataChanged bool) string {
 	parts := []string{}
 
 	if len(taskItems) > 0 {
@@ -332,6 +403,10 @@ func updateOutput(taskItems, contextItems []*plan.ItemUnion) string {
 		}
 
 		parts = append(parts, ctxMsg)
+	}
+
+	if metadataChanged {
+		parts = append(parts, "plan metadata")
 	}
 
 	return "Updated " + strings.Join(parts, "; ")

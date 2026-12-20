@@ -11,6 +11,7 @@ import (
 	"github.com/cneill/smoke/pkg/llms"
 	"github.com/cneill/smoke/pkg/models/history"
 	"github.com/cneill/smoke/pkg/models/input"
+	planPkg "github.com/cneill/smoke/pkg/plan"
 	"github.com/cneill/smoke/pkg/smoke"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -127,6 +128,82 @@ func TestHandleAskRequestAppliesHistorySynchronously(t *testing.T) {
 	assert.Contains(t, view, "Which database?")
 	assert.NotContains(t, view, "Need user input", "the question should replace the active reasoning bubble")
 	assert.False(t, model.input.Waiting())
+}
+
+func TestPlanMetadataFields(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		metadata planPkg.Metadata
+		expected []uimsg.HistoryField
+	}{
+		{
+			name: "named plan with description",
+			metadata: planPkg.Metadata{
+				Name:        "Migrate Authentication",
+				Description: "Replace session cookies with signed JWTs.",
+				PlanID:      "plan-1",
+				SessionName: "main",
+				LogPath:     "/tmp/plans/plan-1.jsonl",
+			},
+			expected: []uimsg.HistoryField{
+				{Label: "Name", Value: "Migrate Authentication"},
+				{Label: "Description", Value: "Replace session cookies with signed JWTs."},
+				{Label: "Plan ID", Value: "plan-1"},
+				{Label: "Session", Value: "main"},
+				{Label: "Project", Value: ""},
+				{Label: "Log path", Value: "/tmp/plans/plan-1.jsonl"},
+			},
+		},
+		{
+			name:     "unnamed plan omits name and description",
+			metadata: planPkg.Metadata{PlanID: "plan-2", SessionName: "main"},
+			expected: []uimsg.HistoryField{
+				{Label: "Plan ID", Value: "plan-2"},
+				{Label: "Session", Value: "main"},
+				{Label: "Project", Value: ""},
+				{Label: "Log path", Value: ""},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.expected, planMetadataFields(test.metadata))
+		})
+	}
+}
+
+func TestResumedMessage(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		metadata planPkg.Metadata
+		expected string
+	}{
+		{
+			name:     "named plan",
+			metadata: planPkg.Metadata{PlanID: "plan-1", Name: "Migrate Authentication"},
+			expected: `Resumed plan "Migrate Authentication" (plan-1).`,
+		},
+		{
+			name:     "unnamed plan",
+			metadata: planPkg.Metadata{PlanID: "plan-1"},
+			expected: "Resumed plan plan-1.",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.expected, resumedMessage(test.metadata))
+		})
+	}
 }
 
 func testModel(t *testing.T) *Model {
