@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
-	github.com/anthropics/anthropic-sdk-go/v2 v2.24.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.26.0
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/glamour v1.0.0
@@ -85,9 +85,9 @@ require (
 	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2 // indirect
-	github.com/tidwall/gjson v1.21.3 // indirect
-	github.com/tidwall/match v1.2.0 // indirect
-	github.com/tidwall/pretty v1.3.1 // indirect
+	github.com/tidwall/gjson v1.22.0 // indirect
+	github.com/tidwall/match v1.2.2 // indirect
+	github.com/tidwall/pretty v1.3.2 // indirect
 	github.com/tidwall/sjson v1.2.12 // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
