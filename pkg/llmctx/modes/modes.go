@@ -11,7 +11,6 @@ type Mode string
 const (
 	ModeWork      = "work"
 	ModePlanning  = "planning"
-	ModeReview    = "review"
 	ModeResearch  = "research"
 	ModeSummarize = "summarize"
 	ModeRanking   = "ranking"
@@ -28,7 +27,6 @@ func AllModes() Modes {
 	return []Mode{
 		ModeWork,
 		ModePlanning,
-		ModeReview,
 		ModeResearch,
 		ModeSummarize,
 		ModeRanking,
@@ -40,7 +38,6 @@ func SelectableModes() Modes {
 	return []Mode{
 		ModeWork,
 		ModePlanning,
-		ModeReview,
 		ModeResearch,
 	}
 }

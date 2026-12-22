@@ -66,25 +66,6 @@ func PlanningTools() []tools.Initializer {
 	}
 }
 
-func ReviewTools() []tools.Initializer {
-	return []tools.Initializer{
-		activate_skill.New,
-		ask.New,
-		// ddg.New,
-		gitdiff.New,
-		golint.New,
-		gotest.New,
-		grep.New,
-		ls.New,
-		planadd.New,
-		plancompletion.New,
-		planread.New,
-		planupdate.New,
-		// playwright.New,
-		readfile.New,
-	}
-}
-
 func ResearchTools() []tools.Initializer {
 	return []tools.Initializer{
 		activate_skill.New,
