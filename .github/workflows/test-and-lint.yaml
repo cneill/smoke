@@ -46,7 +46,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.GO_BIN }}
-          key: go-tools-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GOFUMPT_VERSION }}-${{ env.GOIMPORTS_VERSION }}-${{ envv.GOLANGCILINT_VERSION }}
+          key: go-tools-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GOFUMPT_VERSION }}-${{ env.GOIMPORTS_VERSION }}-${{ env.GOLANGCILINT_VERSION }}
 
       - name: Install Go tool dependencies
         if: steps.cache-tools.outputs.cache-hit != 'true'
