@@ -20,7 +20,7 @@ func (s *Smoke) GetMCPTools(ctx context.Context, mode modes.Mode, clients ...*mc
 		)
 
 		switch mode {
-		case modes.ModePlanning, modes.ModeReview:
+		case modes.ModePlanning:
 			mcpTools, err = mcpClient.PlanTools(ctx)
 		case modes.ModeWork:
 			mcpTools, err = mcpClient.Tools(ctx)

@@ -362,8 +362,6 @@ func (s *Smoke) ShiftMode() error {
 	case modes.ModeWork:
 		newMode = modes.ModePlanning
 	case modes.ModePlanning:
-		newMode = modes.ModeReview
-	case modes.ModeReview:
 		newMode = modes.ModeResearch
 	}
 

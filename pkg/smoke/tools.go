@@ -55,8 +55,6 @@ func (s *Smoke) ModeToolInitializers(mode modes.Mode) []tools.Initializer {
 		enabledTools = handlers.WorkTools()
 	case modes.ModePlanning:
 		enabledTools = handlers.PlanningTools()
-	case modes.ModeReview:
-		enabledTools = handlers.ReviewTools()
 	case modes.ModeRanking:
 		enabledTools = handlers.RankingTools()
 	case modes.ModeSummarize:
