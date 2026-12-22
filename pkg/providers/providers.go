@@ -172,6 +172,13 @@ var claude = llms.ModelInfos{ //nolint:gochecknoglobals
 		Aliases:             []string{"mythos5", "m5"},
 		ContextWindowTokens: 1_000_000,
 	},
+	// Not making the default for "opus" yet...
+	{
+		Provider:            llms.LLMTypeClaude,
+		Model:               anthropic.ModelClaudeOpus5_6,
+		Aliases:             []string{"opus5.6", "o5.6"},
+		ContextWindowTokens: 1_000_000,
+	},
 	{
 		Provider:            llms.LLMTypeClaude,
 		Model:               anthropic.ModelClaudeOpus5_5,
@@ -200,6 +207,13 @@ var claude = llms.ModelInfos{ //nolint:gochecknoglobals
 		Provider:            llms.LLMTypeClaude,
 		Model:               anthropic.ModelClaudeOpus4_6,
 		Aliases:             []string{"opus4.6", "o46"},
+		ContextWindowTokens: 1_000_000,
+	},
+	// Not making the default for "sonnet" yet
+	{
+		Provider:            llms.LLMTypeClaude,
+		Model:               anthropic.ModelClaudeSonnet5_6,
+		Aliases:             []string{"sonnet5.6", "s5.6"},
 		ContextWindowTokens: 1_000_000,
 	},
 	{
