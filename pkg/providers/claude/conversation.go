@@ -631,6 +631,8 @@ func (c *conversation) handleStopReason(msg *anthropic.Message) error {
 		return llms.ErrMaxTokens
 	case anthropic.StopReasonRefusal:
 		return fmt.Errorf("%w (%s): %s", llms.ErrPromptRefused, msg.StopDetails.Category, msg.StopDetails.Explanation)
+	case anthropic.StopReasonSchemaEnforcementFailed:
+		return fmt.Errorf("JSON schema enforcement failed: %s", msg.StopDetails.Explanation)
 	case anthropic.StopReasonStopSequence, anthropic.StopReasonPauseTurn:
 		// TODO: tweak this
 		slog.Debug("stopped", "reason", msg.StopReason)
